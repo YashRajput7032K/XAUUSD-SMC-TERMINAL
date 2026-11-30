@@ -2035,14 +2035,17 @@ const ChartCanvas: FC<ChartProps> = ({
     for(let i=drawings.length-1;i>=0;i--){
       const d=drawings[i];
       const y1=priceToY(d.p1,H,s);
-      if(d.type==='hline'){ if(Math.abs(my-y1)<9) return d; }
-      else if(d.type==='note'){ const x1=toX(d.t1,d.b1); if(Math.hypot(mx-x1,my-y1)<16||(mx>=x1&&mx<=x1+100&&my>=y1-16&&my<=y1+6)) return d; }
+      if(d.type==='hline'){ if(Math.abs(my-y1)<12) return d; }
+      else if(d.type==='note'){
+        const x1=toX(d.t1,d.b1), tw=(d.text?.length||4)*6.5+24;
+        if(Math.hypot(mx-x1,my-y1)<18||(mx>=x1-4&&mx<=x1+tw&&my>=y1-18&&my<=y1+8)) return d;
+      }
       else if(d.type==='trend'||d.type==='ray'){
         const x1=toX(d.t1,d.b1), x2=toX(d.t2??d.t1,d.b2??d.b1), y2=priceToY(d.p2??d.p1,H,s);
-        if(distSeg(mx,my,x1,y1,x2,y2)<10) return d;
+        if(distSeg(mx,my,x1,y1,x2,y2)<14) return d;
       } else if(d.type==='rect'||d.type==='measure'){
         const x1=toX(d.t1,d.b1), x2=toX(d.t2??d.t1,d.b2??d.b1), y2=priceToY(d.p2??d.p1,H,s);
-        if(mx>=Math.min(x1,x2)-6&&mx<=Math.max(x1,x2)+6&&my>=Math.min(y1,y2)-6&&my<=Math.max(y1,y2)+6) return d;
+        if(mx>=Math.min(x1,x2)-8&&mx<=Math.max(x1,x2)+8&&my>=Math.min(y1,y2)-8&&my<=Math.max(y1,y2)+8) return d;
       }
     }
     return null;
@@ -2775,6 +2778,7 @@ const Terminal: FC=()=>{
   const [drawColor,setDrawColor]=useState('#F59E0B');
   const [drawDashed,setDrawDashed]=useState(false);
   const [drawLocked,setDrawLocked]=useState(true);
+  const [showMarkings,setShowMarkings]=useState(false);
   const [drawings,setDrawings]=useState<ChartDrawing[]>([]);
 
   // $100 Paper Trading Account state
@@ -3228,6 +3232,36 @@ const Terminal: FC=()=>{
         </button>
         <button onClick={()=>saveDrawings(drawings.slice(0,-1))} className="px-2 py-0.5 rounded border border-slate-800 text-slate-400 hover:text-white">↶ Undo</button>
         <button onClick={()=>saveDrawings([])} className="px-2 py-0.5 rounded border border-slate-800 text-rose-400 hover:bg-rose-950/40">🗑 Clear</button>
+        <div className="relative">
+          <button onClick={()=>setShowMarkings(m=>!m)} className="px-2 py-0.5 rounded border border-cyan-800/60 bg-cyan-950/30 text-cyan-300 hover:bg-cyan-900/40">
+            📋 Markings ({drawings.length}) ▾
+          </button>
+          {showMarkings&&(
+            <div className="absolute right-0 top-7 w-72 glass-dark border border-slate-700 rounded-lg p-2 shadow-2xl z-50 max-h-64 overflow-y-auto custom-scroll">
+              <div className="flex items-center justify-between pb-1.5 mb-1.5 border-b border-slate-800 text-[10px] text-slate-400">
+                <span>SAVED CHART MARKINGS</span>
+                {drawings.length>0&&<button onClick={()=>{saveDrawings([]);setShowMarkings(false);}} className="text-rose-400 hover:underline">Delete All</button>}
+              </div>
+              {drawings.length===0?(
+                <div className="text-[10px] text-slate-500 py-2 text-center">No markings on this timeframe.</div>
+              ):(
+                <div className="space-y-1">
+                  {drawings.map((d,idx)=>(
+                    <div key={d.id} className="flex items-center justify-between gap-2 bg-slate-900/80 rounded px-2 py-1 text-[10px]">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="w-2.5 h-2.5 rounded-sm shrink-0" style={{background:d.color}}/>
+                        <span className="text-slate-200 truncate">
+                          {idx+1}. {d.type==='note'?`Note "${d.text}"`:d.type.toUpperCase()} @ ${d.p1.toFixed(2)}
+                        </span>
+                      </div>
+                      <button onClick={()=>onDeleteDrawing(d.id)} className="px-1.5 py-0.5 rounded bg-rose-950/60 hover:bg-rose-600 text-rose-300 hover:text-white shrink-0" title="Delete this marking">✕</button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
       </div>
 
       {/* ── Main area ── */}
