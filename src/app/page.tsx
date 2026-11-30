@@ -18,6 +18,52 @@ type BootStep = 'password'|'animation'|'countdown'|'terminal';
 type Direction = 'bull'|'bear';
 type Sensitivity = 'low'|'med'|'high';
 type CursorMode = 'reticle'|'crosshair'|'dot'|'loupe';
+type DrawTool = 'pan'|'trend'|'hline'|'rect'|'ray'|'measure'|'note';
+
+interface ChartDrawing {
+  id: string;
+  type: Exclude<DrawTool, 'pan'>;
+  t1: number; p1: number;
+  t2?: number; p2?: number;
+  color: string;
+  dashed?: boolean;
+  text?: string;
+}
+
+interface PaperPosition {
+  id: string;
+  side: 'BUY'|'SELL';
+  entry: number;
+  margin: number;
+  leverage: number;
+  units: number;
+  sl: number|null;
+  tp: number|null;
+  openTime: number;
+  mode: 'LIVE'|'REPLAY';
+}
+
+interface ClosedTrade {
+  id: string;
+  side: 'BUY'|'SELL';
+  entry: number;
+  exit: number;
+  units: number;
+  margin: number;
+  pnl: number;
+  reason: string;
+  openTime: number;
+  closeTime: number;
+  balanceAfter: number;
+  mode: 'LIVE'|'REPLAY';
+}
+
+interface PaperAccount {
+  initialBalance: number;
+  balance: number;
+  positions: PaperPosition[];
+  history: ClosedTrade[];
+}
 
 interface Candle {
   t: number; // unix sec
@@ -47,9 +93,12 @@ interface SwingPt {
 
 interface TradeScenario {
   dir: Direction;
-  entry: number; sl: number; tp1: number; tp2: number;
+  entry: number; sl: number; tp1: number; tp2: number; tp3?: number;
   rr: number;
   quality: 'strong'|'moderate'|'weak';
+  confidencePct: number;
+  confirmed: boolean;
+  missingNote?: string;
   reasons: string[];
   invalidation: string;
   htfAligned?: boolean;
@@ -533,20 +582,26 @@ function runAnalysis(candles: Candle[], zones: SMCZone[]): TradeScenario[] {
     const risk=entry-sl;
     const tp1=entry+risk*2;
     const tp2=entry+risk*3.5;
+    const tp3=entry+risk*5;
     const rr=(tp1-entry)/(entry-sl);
     const reasons:string[]=[];
-    if(bullBreakers.length) reasons.push('+BB Bullish Breaker Block');
-    if(bullOBs.length) reasons.push('Bullish Order Block demand');
-    if(bullFVGs.length) reasons.push('Bullish Fair Value Gap');
-    if(bullIFVG.length) reasons.push('Bullish Inverse FVG support');
-    if(bullCHoCH.length) reasons.push('Bullish CHoCH confirmed');
-    if(bullBOS.length) reasons.push('Bullish BOS structure');
-    if(bullSMT.length) reasons.push('Bullish SMT Divergence footprint');
-    if(htfBias.daily === 'BULLISH' && htfBias.h4 === 'BULLISH') reasons.push('1D/4H Institutional HTF Bias Alignment');
-    if(ssl.length) reasons.push('SSL liquidity target cleared');
+    let conf=20;
+    if(bullBreakers.length){ reasons.push('+BB Bullish Breaker Block'); conf+=15; }
+    if(bullOBs.length){ reasons.push('Bullish Order Block demand'); conf+=16; }
+    if(bullFVGs.length){ reasons.push('Bullish Fair Value Gap'); conf+=14; }
+    if(bullIFVG.length){ reasons.push('Bullish Inverse FVG support'); conf+=10; }
+    if(bullCHoCH.length){ reasons.push('Bullish CHoCH confirmed'); conf+=14; }
+    if(bullBOS.length){ reasons.push('Bullish BOS structure'); conf+=12; }
+    if(bullSMT.length){ reasons.push('Bullish SMT Divergence footprint'); conf+=8; }
+    if(htfBias.daily === 'BULLISH' && htfBias.h4 === 'BULLISH'){ reasons.push('1D/4H Institutional HTF Bias Alignment'); conf+=15; }
+    if(ssl.length){ reasons.push('SSL liquidity target cleared'); conf+=10; }
+    const confidencePct=Math.min(96, conf);
+    const confirmed=confidencePct>=70;
+    const missingNote=confirmed?undefined:`Play Safe (${confidencePct}% < 70%): Wait for ${htfBias.daily!=='BULLISH'?'1D HTF alignment or ':''}stronger BOS/CHoCH confluence.`;
     if(rr>=1.2){
-      scenarios.push({dir:'bull',entry:+entry.toFixed(2),sl:+sl.toFixed(2),tp1:+tp1.toFixed(2),tp2:+tp2.toFixed(2),rr:+rr.toFixed(2),
-        quality:reasons.length>=4?'strong':reasons.length>=2?'moderate':'weak',
+      scenarios.push({dir:'bull',entry:+entry.toFixed(2),sl:+sl.toFixed(2),tp1:+tp1.toFixed(2),tp2:+tp2.toFixed(2),tp3:+tp3.toFixed(2),rr:+rr.toFixed(2),
+        quality:confidencePct>=75?'strong':confidencePct>=55?'moderate':'weak',
+        confidencePct,confirmed,missingNote,
         reasons,invalidation:`Close below $${eZone.pLow.toFixed(2)} invalidates this setup.`,
         htfAligned: htfBias.daily === 'BULLISH'});
     }
@@ -568,20 +623,26 @@ function runAnalysis(candles: Candle[], zones: SMCZone[]): TradeScenario[] {
     const risk=sl-entry;
     const tp1=entry-risk*2;
     const tp2=entry-risk*3.5;
+    const tp3=entry-risk*5;
     const rr=(entry-tp1)/(sl-entry);
     const reasons:string[]=[];
-    if(bearBreakers.length) reasons.push('-BB Bearish Breaker Block');
-    if(bearOBs.length) reasons.push('Bearish Order Block supply');
-    if(bearFVGs.length) reasons.push('Bearish Fair Value Gap');
-    if(bearIFVG.length) reasons.push('Bearish Inverse FVG resistance');
-    if(bearCHoCH.length) reasons.push('Bearish CHoCH confirmed');
-    if(bearBOS.length) reasons.push('Bearish BOS structure');
-    if(bearSMT.length) reasons.push('Bearish SMT Divergence footprint');
-    if(htfBias.daily === 'BEARISH' && htfBias.h4 === 'BEARISH') reasons.push('1D/4H Institutional HTF Bias Alignment');
-    if(bsl.length) reasons.push('BSL liquidity target cleared');
+    let conf=20;
+    if(bearBreakers.length){ reasons.push('-BB Bearish Breaker Block'); conf+=15; }
+    if(bearOBs.length){ reasons.push('Bearish Order Block supply'); conf+=16; }
+    if(bearFVGs.length){ reasons.push('Bearish Fair Value Gap'); conf+=14; }
+    if(bearIFVG.length){ reasons.push('Bearish Inverse FVG resistance'); conf+=10; }
+    if(bearCHoCH.length){ reasons.push('Bearish CHoCH confirmed'); conf+=14; }
+    if(bearBOS.length){ reasons.push('Bearish BOS structure'); conf+=12; }
+    if(bearSMT.length){ reasons.push('Bearish SMT Divergence footprint'); conf+=8; }
+    if(htfBias.daily === 'BEARISH' && htfBias.h4 === 'BEARISH'){ reasons.push('1D/4H Institutional HTF Bias Alignment'); conf+=15; }
+    if(bsl.length){ reasons.push('BSL liquidity target cleared'); conf+=10; }
+    const confidencePct=Math.min(96, conf);
+    const confirmed=confidencePct>=70;
+    const missingNote=confirmed?undefined:`Play Safe (${confidencePct}% < 70%): Wait for ${htfBias.daily!=='BEARISH'?'1D HTF alignment or ':''}stronger BOS/CHoCH confluence.`;
     if(rr>=1.2){
-      scenarios.push({dir:'bear',entry:+entry.toFixed(2),sl:+sl.toFixed(2),tp1:+tp1.toFixed(2),tp2:+tp2.toFixed(2),rr:+rr.toFixed(2),
-        quality:reasons.length>=4?'strong':reasons.length>=2?'moderate':'weak',
+      scenarios.push({dir:'bear',entry:+entry.toFixed(2),sl:+sl.toFixed(2),tp1:+tp1.toFixed(2),tp2:+tp2.toFixed(2),tp3:+tp3.toFixed(2),rr:+rr.toFixed(2),
+        quality:confidencePct>=75?'strong':confidencePct>=55?'moderate':'weak',
+        confidencePct,confirmed,missingNote,
         reasons,invalidation:`Close above $${eZone.pHigh.toFixed(2)} invalidates this setup.`,
         htfAligned: htfBias.daily === 'BEARISH'});
     }
@@ -626,7 +687,18 @@ async function fetchCandles(tf: Timeframe, limit: number): Promise<{candles:Cand
   const toMs = Date.now();
   const fromMs = toMs - sec*limit*1000;
 
-  // Try Binance PAXGUSDT
+  // Prefer Next.js API route (Twelve Data / Finnhub / Yahoo 1Y Gold Feed)
+  try {
+    const r=await fetch(`/api/market-data?timeframe=${tf}&limit=${limit}`,{signal:AbortSignal.timeout(10000)});
+    if(r.ok){
+      const d=await r.json();
+      if(d.candles?.length>=10 && d.status!=='demo') return {candles:d.candles.map((c:{t:number;o:number;h:number;l:number;c:number;v:number;time:number;open:number;high:number;low:number;close:number;volume:number})=>({
+        t:c.t??c.time, o:c.o??c.open, h:c.h??c.high, l:c.l??c.low, c:c.c??c.close, v:c.v??c.volume??0
+      })),status:d.status??'delayed',provider:d.provider??'API'};
+    }
+  } catch {}
+
+  // Fallback to Binance PAXGUSDT
   try {
     const intv: Record<Timeframe,string> = {'5m':'5m','15m':'15m','30m':'30m','1h':'1h','4h':'4h','1D':'1d','1W':'1w','1M':'1M'};
     const url=`https://api.binance.com/api/v3/klines?symbol=PAXGUSDT&interval=${intv[tf]}&limit=${Math.min(limit,1000)}&startTime=${fromMs}&endTime=${toMs}`;
@@ -639,17 +711,6 @@ async function fetchCandles(tf: Timeframe, limit: number): Promise<{candles:Cand
         }));
         return {candles,status:'delayed',provider:'Binance PAXGUSDT'};
       }
-    }
-  } catch {}
-
-  // Fallback to Next.js API route (may have Twelve Data / Finnhub keys server-side)
-  try {
-    const r=await fetch(`/api/market-data?timeframe=${tf}&limit=${limit}`,{signal:AbortSignal.timeout(10000)});
-    if(r.ok){
-      const d=await r.json();
-      if(d.candles?.length>=10) return {candles:d.candles.map((c:{t:number;o:number;h:number;l:number;c:number;v:number;time:number;open:number;high:number;low:number;close:number;volume:number})=>({
-        t:c.t??c.time, o:c.o??c.open, h:c.h??c.high, l:c.l??c.low, c:c.c??c.close, v:c.v??c.volume??0
-      })),status:d.status??'delayed',provider:d.provider??'API'};
     }
   } catch {}
 
@@ -1366,18 +1427,25 @@ interface ChartProps {
   showFuture: boolean;
   timeframe: Timeframe;
   sensitivity: Sensitivity;
+  drawings: ChartDrawing[];
+  drawTool: DrawTool;
+  drawColor: string;
+  drawDashed: boolean;
+  onAddDrawing: (d: ChartDrawing) => void;
+  positions: PaperPosition[];
   onHover: (c:Candle|null,x:number,y:number)=>void;
   onZoneClick: (z:SMCZone,x:number,y:number)=>void;
 }
 
 const ChartCanvas: FC<ChartProps> = ({
   candles,chartType,zones,activeIds,futureNodes,showFuture,
-  timeframe,sensitivity,onHover,onZoneClick,
+  timeframe,sensitivity,drawings,drawTool,drawColor,drawDashed,onAddDrawing,positions,onHover,onZoneClick,
 })=>{
   const cvRef=useRef<HTMLCanvasElement>(null);
   const rafRef=useRef<number>(0);
   const stateRef=useRef<ChartState>({offset:0,barWidth:12,priceMin:0,priceMax:1,priceRange:1});
   const dragRef=useRef<{type:'pan'|'priceScale';startX:number;startY:number;startOffset:number;startPriceRange:number}|null>(null);
+  const draftRef=useRef<ChartDrawing|null>(null);
   const hoverRef=useRef<{barIdx:number;x:number;y:number}|null>(null);
   const candlesRef=useRef<Candle[]>([]);
   const [showZoomPill,setShowZoomPill]=useState(false);
@@ -1701,6 +1769,85 @@ const ChartCanvas: FC<ChartProps> = ({
       ctx.restore();
     }
 
+    // ── Open Paper Positions (Entry / SL / TP) ──
+    for(const pos of positions){
+      const drawPosLine=(val:number,col:string,lbl:string)=>{
+        const y=priceToY(val,H-TIME_AXIS_H,s);
+        if(y<0||y>H-TIME_AXIS_H) return;
+        ctx.save();
+        ctx.setLineDash([5,3]); ctx.strokeStyle=col; ctx.lineWidth=1.2;
+        ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(W-PRICE_AXIS_W,y); ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle=col; ctx.fillRect(W-PRICE_AXIS_W,y-8,PRICE_AXIS_W,16);
+        ctx.font='bold 9px monospace'; ctx.fillStyle='#060812';
+        ctx.fillText(lbl,W-PRICE_AXIS_W+4,y+3);
+        ctx.restore();
+      };
+      drawPosLine(pos.entry, pos.side==='BUY'?'#10B981':'#F43F5E', `${pos.side} ${pos.entry.toFixed(1)}`);
+      if(pos.sl) drawPosLine(pos.sl, '#F43F5E', `SL ${pos.sl.toFixed(1)}`);
+      if(pos.tp) drawPosLine(pos.tp, '#10B981', `TP ${pos.tp.toFixed(1)}`);
+    }
+
+    // ── User Drawings & Markings ──
+    const timeToX=(t:number)=>{
+      if(!dc.length) return 0;
+      const idx=dc.findIndex(c=>c.t>=t);
+      const bi=idx>=0?idx:dc.length-1+Math.round((t-dc[dc.length-1].t)/SEC);
+      return barToX(bi,s);
+    };
+    const allDrawings=draftRef.current?[...drawings,draftRef.current]:drawings;
+    ctx.save();
+    ctx.beginPath(); ctx.rect(0,0,W-PRICE_AXIS_W,H-TIME_AXIS_H); ctx.clip();
+    for(const d of allDrawings){
+      ctx.save();
+      ctx.strokeStyle=d.color; ctx.fillStyle=d.color; ctx.lineWidth=1.6;
+      if(d.dashed) ctx.setLineDash([5,4]);
+      if(d.type==='hline'){
+        const y=priceToY(d.p1,H-TIME_AXIS_H,s);
+        ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(W-PRICE_AXIS_W,y); ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle='#0f172a'; ctx.fillRect(6,y-14,68,14);
+        ctx.fillStyle=d.color; ctx.font='bold 9px monospace'; ctx.fillText(`$${d.p1.toFixed(2)}`,9,y-4);
+      } else if(d.type==='trend'||d.type==='ray'){
+        const x1=timeToX(d.t1), y1=priceToY(d.p1,H-TIME_AXIS_H,s);
+        const x2=timeToX(d.t2??d.t1), y2=priceToY(d.p2??d.p1,H-TIME_AXIS_H,s);
+        ctx.beginPath(); ctx.moveTo(x1,y1); ctx.lineTo(x2,y2); ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.beginPath(); ctx.arc(x1,y1,3,0,Math.PI*2); ctx.fill();
+        ctx.beginPath(); ctx.arc(x2,y2,3,0,Math.PI*2); ctx.fill();
+        if(d.type==='ray'){
+          const ang=Math.atan2(y2-y1,x2-x1);
+          ctx.beginPath(); ctx.moveTo(x2,y2);
+          ctx.lineTo(x2-9*Math.cos(ang-0.4),y2-9*Math.sin(ang-0.4));
+          ctx.lineTo(x2-9*Math.cos(ang+0.4),y2-9*Math.sin(ang+0.4));
+          ctx.closePath(); ctx.fill();
+        }
+      } else if(d.type==='rect'||d.type==='measure'){
+        const x1=timeToX(d.t1), y1=priceToY(d.p1,H-TIME_AXIS_H,s);
+        const x2=timeToX(d.t2??d.t1), y2=priceToY(d.p2??d.p1,H-TIME_AXIS_H,s);
+        const rx=Math.min(x1,x2), ry=Math.min(y1,y2), rw=Math.abs(x2-x1), rh=Math.abs(y2-y1);
+        ctx.globalAlpha=0.16; ctx.fillRect(rx,ry,rw,rh);
+        ctx.globalAlpha=0.92; ctx.strokeRect(rx,ry,rw,rh);
+        if(d.type==='measure'){
+          const dp=(d.p2??d.p1)-d.p1, pct=d.p1?(dp/d.p1*100):0;
+          const lbl=`${dp>=0?'+':''}$${dp.toFixed(2)} (${pct>=0?'+':''}${pct.toFixed(2)}%)`;
+          ctx.setLineDash([]); ctx.fillStyle='#060812'; ctx.fillRect(rx+4,ry+4,lbl.length*6.4+10,16);
+          ctx.fillStyle=d.color; ctx.font='bold 10px monospace'; ctx.fillText(lbl,rx+8,ry+15);
+        }
+      } else if(d.type==='note'){
+        const x1=timeToX(d.t1), y1=priceToY(d.p1,H-TIME_AXIS_H,s);
+        ctx.setLineDash([]);
+        ctx.beginPath(); ctx.arc(x1,y1,3.5,0,Math.PI*2); ctx.fill();
+        const txt=d.text||'Note';
+        const tw=txt.length*6.4+12;
+        ctx.fillStyle='#060812'; ctx.fillRect(x1+6,y1-14,tw,18);
+        ctx.strokeRect(x1+6,y1-14,tw,18);
+        ctx.fillStyle=d.color; ctx.font='bold 10px monospace'; ctx.fillText(txt,x1+11,y1-2);
+      }
+      ctx.restore();
+    }
+    ctx.restore();
+
     // ── Crosshair & HUD ──
     if(hoverRef.current&&hoverRef.current.barIdx>=0&&hoverRef.current.barIdx<dc.length){
       const {barIdx,x,y}=hoverRef.current;
@@ -1833,9 +1980,8 @@ const ChartCanvas: FC<ChartProps> = ({
   const onMouseDown=useCallback((e:React.MouseEvent)=>{
     const cv=cvRef.current; if(!cv) return;
     const rect=cv.getBoundingClientRect();
-    const x=e.clientX-rect.left;
+    const x=e.clientX-rect.left, y=e.clientY-rect.top;
     const isPrice=x>cv.clientWidth-72;
-    // Only drag on right price scale for vertical compression/expansion! Moving cursor inside chart won't move/pan the chart.
     if(isPrice){
       dragRef.current={
         type:'priceScale',
@@ -1843,10 +1989,29 @@ const ChartCanvas: FC<ChartProps> = ({
         startOffset:stateRef.current.offset,
         startPriceRange:stateRef.current.priceRange,
       };
-    } else {
-      dragRef.current=null;
+      return;
     }
-  },[]);
+    if(drawTool!=='pan'){
+      const s=stateRef.current;
+      const dc=getDisplayCandles();
+      const barIdx=Math.max(0,Math.min(dc.length-1,Math.round(s.offset+x/s.barWidth-.5)));
+      const t1=dc[barIdx]?.t??Math.floor(Date.now()/1000);
+      const p1=parseFloat(priceAtY(y,cv.clientHeight-32,s));
+      if(drawTool==='hline'){
+        onAddDrawing({id:Date.now()+Math.random().toString(16).slice(2,6),type:'hline',t1,p1,color:drawColor,dashed:drawDashed});
+      } else if(drawTool==='note'){
+        const txt=prompt('Enter chart note (e.g. Liquidity Sweep, OB):');
+        if(txt&&txt.trim()){
+          onAddDrawing({id:Date.now()+Math.random().toString(16).slice(2,6),type:'note',t1,p1,color:drawColor,text:txt.trim()});
+        }
+      } else {
+        draftRef.current={id:Date.now()+Math.random().toString(16).slice(2,6),type:drawTool,t1,p1,t2:t1,p2:p1,color:drawColor,dashed:drawDashed};
+        scheduleDraw();
+      }
+      return;
+    }
+    dragRef.current=null;
+  },[drawTool,drawColor,drawDashed,getDisplayCandles,onAddDrawing,scheduleDraw]);
 
   const onMouseMove=useCallback((e:React.MouseEvent)=>{
     const cv=cvRef.current; if(!cv) return;
@@ -1854,6 +2019,14 @@ const ChartCanvas: FC<ChartProps> = ({
     const x=e.clientX-rect.left, y=e.clientY-rect.top;
     const s=stateRef.current;
     const dc=getDisplayCandles();
+
+    if(draftRef.current){
+      const barIdx=Math.max(0,Math.min(dc.length-1,Math.round(s.offset+x/s.barWidth-.5)));
+      draftRef.current.t2=dc[barIdx]?.t??draftRef.current.t1;
+      draftRef.current.p2=parseFloat(priceAtY(y,cv.clientHeight-32,s));
+      scheduleDraw();
+      return;
+    }
 
     // Hover telemetry & crosshair updates as cursor moves, without shifting/panning the chart
     const barIdx=Math.round(s.offset+x/s.barWidth-.5);
@@ -1897,7 +2070,12 @@ const ChartCanvas: FC<ChartProps> = ({
 
   const onMouseUp=useCallback(()=>{
     dragRef.current=null;
-  },[]);
+    if(draftRef.current){
+      onAddDrawing(draftRef.current);
+      draftRef.current=null;
+      scheduleDraw();
+    }
+  },[onAddDrawing,scheduleDraw]);
 
   const onDblClick=useCallback(()=>{ stateRef.current.priceRange=1; scheduleDraw(); },[scheduleDraw]);
   const onMouseLeave=useCallback(()=>{ hoverRef.current=null; setShowZoomPill(false); scheduleDraw(); onHover(null,0,0); },[scheduleDraw,onHover]);
@@ -2070,10 +2248,35 @@ const AnalysisPanel: FC<{
   isOpen:boolean;
   onClose:()=>void;
   htfBias:HTFBiasState;
-}>=({scenarios,zones,activeIds,currentPrice,timeframe,ts,futureNodes,showFuture,bullScore,bearScore,isOpen,onClose,htfBias})=>{
-  const [accountBalance, setAccountBalance]=useState<number>(10000);
+  acct:PaperAccount;
+  onPlaceOrder:(side:'BUY'|'SELL',margin:number,lev:number,sl:number|null,tp:number|null)=>string|null;
+  onClosePos:(id:string)=>void;
+  onResetAcct:()=>void;
+}>=({scenarios,zones,activeIds,currentPrice,timeframe,ts,futureNodes,showFuture,bullScore,bearScore,isOpen,onClose,htfBias,acct,onPlaceOrder,onClosePos,onResetAcct})=>{
+  const [accountBalance, setAccountBalance]=useState<number>(100);
   const [riskPercent, setRiskPercent]=useState<number>(1.0);
+  const [ordMargin, setOrdMargin]=useState<string>('20');
+  const [ordLev, setOrdLev]=useState<number>(20);
+  const [ordSL, setOrdSL]=useState<string>('');
+  const [ordTP, setOrdTP]=useState<string>('');
+  const [ordMsg, setOrdMsg]=useState<{txt:string;err:boolean}|null>(null);
   if(!isOpen) return null;
+
+  const usedMargin = acct.positions.reduce((s,p)=>s+p.margin,0);
+  const upnl = acct.positions.reduce((s,p)=>s+(p.side==='BUY'?(currentPrice-p.entry):(p.entry-currentPrice))*p.units,0);
+  const equity = acct.balance + upnl;
+  const freeMargin = Math.max(0, equity - usedMargin);
+  const rpnl = acct.balance - acct.initialBalance;
+
+  const handleOrder=(side:'BUY'|'SELL')=>{
+    const m=parseFloat(ordMargin);
+    const sl=ordSL?parseFloat(ordSL):null;
+    const tp=ordTP?parseFloat(ordTP):null;
+    const err=onPlaceOrder(side,m,ordLev,sl,tp);
+    if(err) setOrdMsg({txt:err,err:true});
+    else setOrdMsg({txt:`${side} opened ($${m.toFixed(2)} @ ${ordLev}x)`,err:false});
+    setTimeout(()=>setOrdMsg(null),3500);
+  };
 
   const qualityConf: Record<string,{col:string;label:string}> = {
     strong:{col:'#10B981',label:'◉ STRONG'},
@@ -2239,6 +2442,85 @@ const AnalysisPanel: FC<{
           </div>
         </div>
 
+        {/* $100 Paper Trading Account & Buy/Sell Order Ticket */}
+        <div className="glass rounded-lg p-3 border border-emerald-800/40 bg-emerald-950/10 space-y-2.5">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-mono text-emerald-400 font-bold uppercase">💼 PAPER ACCOUNT ($100)</span>
+            <button onClick={onResetAcct} className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300">↺ Reset $100</button>
+          </div>
+          <div className="grid grid-cols-3 gap-1.5 text-center">
+            <div className="bg-slate-900/80 rounded p-1.5">
+              <div className="text-[9px] font-mono text-slate-500">BALANCE</div>
+              <div className="text-xs font-mono font-bold text-white">${acct.balance.toFixed(2)}</div>
+            </div>
+            <div className="bg-slate-900/80 rounded p-1.5">
+              <div className="text-[9px] font-mono text-slate-500">EQUITY</div>
+              <div className={`text-xs font-mono font-bold ${equity>=acct.initialBalance?'text-emerald-400':'text-rose-400'}`}>${equity.toFixed(2)}</div>
+            </div>
+            <div className="bg-slate-900/80 rounded p-1.5">
+              <div className="text-[9px] font-mono text-slate-500">FREE MARGIN</div>
+              <div className="text-xs font-mono font-bold text-amber-400">${freeMargin.toFixed(2)}</div>
+            </div>
+          </div>
+          <div className="flex justify-between text-[10px] font-mono text-slate-400 px-0.5">
+            <span>Unrealized: <b className={upnl>=0?'text-emerald-400':'text-rose-400'}>{upnl>=0?'+':''}${upnl.toFixed(2)}</b></span>
+            <span>Realized: <b className={rpnl>=0?'text-emerald-400':'text-rose-400'}>{rpnl>=0?'+':''}${rpnl.toFixed(2)}</b></span>
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="text-[9px] font-mono text-slate-400 block mb-0.5">Margin ($)</label>
+              <input type="number" min="1" step="1" value={ordMargin} onChange={e=>setOrdMargin(e.target.value)}
+                className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-xs font-mono text-white"/>
+            </div>
+            <div>
+              <label className="text-[9px] font-mono text-slate-400 block mb-0.5">Leverage</label>
+              <select value={ordLev} onChange={e=>setOrdLev(Number(e.target.value))}
+                className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-xs font-mono text-white">
+                <option value={1}>1x (Spot)</option>
+                <option value={10}>10x</option>
+                <option value={20}>20x</option>
+                <option value={50}>50x</option>
+              </select>
+            </div>
+          </div>
+          <div className="flex gap-1">
+            {[0.1,0.25,0.5,1].map(p=>(
+              <button key={p} onClick={()=>setOrdMargin(Math.max(1,Math.floor(freeMargin*p*100)/100).toString())}
+                className="flex-1 text-[10px] font-mono py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300">
+                {p===1?'MAX':`${p*100}%`}
+              </button>
+            ))}
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <input type="number" step="0.01" placeholder="Stop Loss (opt)" value={ordSL} onChange={e=>setOrdSL(e.target.value)}
+              className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-xs font-mono text-white"/>
+            <input type="number" step="0.01" placeholder="Take Profit (opt)" value={ordTP} onChange={e=>setOrdTP(e.target.value)}
+              className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-xs font-mono text-white"/>
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <button onClick={()=>handleOrder('BUY')} className="py-1.5 rounded font-mono text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-black">▲ BUY / LONG</button>
+            <button onClick={()=>handleOrder('SELL')} className="py-1.5 rounded font-mono text-xs font-bold bg-rose-600 hover:bg-rose-500 text-white">▼ SELL / SHORT</button>
+          </div>
+          {ordMsg&&<div className={`text-[10px] font-mono ${ordMsg.err?'text-rose-400':'text-emerald-400'}`}>{ordMsg.txt}</div>}
+          {acct.positions.length>0&&(
+            <div className="space-y-1 pt-1 border-t border-slate-800">
+              <div className="text-[9px] font-mono text-slate-400 uppercase">Open Positions ({acct.positions.length})</div>
+              {acct.positions.map(p=>{
+                const pnl=(p.side==='BUY'?(currentPrice-p.entry):(p.entry-currentPrice))*p.units;
+                return (
+                  <div key={p.id} className="flex items-center justify-between bg-slate-900/90 rounded px-2 py-1 text-[10px] font-mono">
+                    <span className={p.side==='BUY'?'text-emerald-400':'text-rose-400'}>{p.side} {p.units.toFixed(3)}oz @ {p.entry.toFixed(1)}</span>
+                    <div className="flex items-center gap-1.5">
+                      <span className={pnl>=0?'text-emerald-400':'text-rose-400'}>{pnl>=0?'+':''}${pnl.toFixed(2)}</span>
+                      <button onClick={()=>onClosePos(p.id)} className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-rose-900/60 text-slate-300">✕</button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
         {/* Trade Scenarios with Live Lot Size Calculator */}
         <div>
           <div className="text-xs font-mono text-cyan-400/70 uppercase mb-2">Institutional Trade Scenarios</div>
@@ -2262,15 +2544,30 @@ const AnalysisPanel: FC<{
                   <div key={i} className={`rounded-lg border p-3 ${isBuy?'border-emerald-900/50 bg-emerald-900/5':'border-rose-900/50 bg-rose-900/5'}`}>
                     <div className="flex items-center justify-between mb-2">
                       <div className="flex items-center gap-2">
-                        <span className={`text-sm font-bold font-mono ${isBuy?'text-emerald-400':'text-rose-400'}`}>{isBuy?'▲ BUY':'▼ SELL'}</span>
+                        <span className={`text-sm font-bold font-mono ${isBuy?'text-emerald-400':'text-rose-400'}`}>
+                          {sc.confirmed?(isBuy?'▲ BUY':'▼ SELL'):`🛡 WAIT (${sc.confidencePct}% ${isBuy?'BULL':'BEAR'})`}
+                        </span>
                         {sc.htfAligned&&(
                           <span className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-emerald-900/40 text-emerald-400 border border-emerald-500/30">
                             ✓ HTF ALIGNED
                           </span>
                         )}
                       </div>
-                      <span className="text-[10px] font-mono" style={{color:qc.col}}>{qc.label}</span>
+                      <span className="text-[10px] font-mono font-bold" style={{color:sc.confirmed?'#10B981':'#F59E0B'}}>
+                        {sc.confidencePct}% · {qc.label}
+                      </span>
                     </div>
+                    {sc.missingNote&&(
+                      <div className="text-[10px] font-mono text-amber-300 bg-amber-950/40 border border-amber-800/40 rounded px-2 py-1 mb-2">
+                        {sc.missingNote}
+                      </div>
+                    )}
+                    <button
+                      onClick={()=>{setOrdSL(sc.sl.toString());setOrdTP(sc.tp1.toString());}}
+                      className="w-full mb-2 py-1 rounded text-[10px] font-mono bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700"
+                    >
+                      ↓ Fill SL &amp; TP1 into Order Ticket
+                    </button>
 
                     <div className="grid grid-cols-2 gap-2 mb-2">
                       {[['Entry',sc.entry,'#e2e8f0'],['SL',sc.sl,'#F43F5E'],['TP1',sc.tp1,'#10B981'],['R:R',`1:${sc.rr}`,'#38BDF8']].map(([l,v,c])=>(
@@ -2372,7 +2669,7 @@ const GlossaryModal: FC<{onClose:()=>void}>=({onClose})=>(
 // ═══════════════════════════════════════════════════════════════════════════
 
 const Terminal: FC=()=>{
-  const [timeframe,setTimeframe]=useState<Timeframe>('1h');
+  const [timeframe,setTimeframe]=useState<Timeframe>('1D');
   const [chartType,setChartType]=useState<ChartType>('candles');
   const [candles,setCandles]=useState<Candle[]>([]);
   const [status,setStatus]=useState<DataStatus>('loading');
@@ -2384,8 +2681,53 @@ const Terminal: FC=()=>{
   const [search,setSearch]=useState('');
 
   const [sidebarOpen,setSidebarOpen]=useState(true);
-  const [analysisOpen,setAnalysisOpen]=useState(false);
+  const [analysisOpen,setAnalysisOpen]=useState(true);
   const [fullChart,setFullChart]=useState(false);
+
+  // Replay / Backtest state
+  const [replayMode,setReplayMode]=useState(false);
+  const [replayIdx,setReplayIdx]=useState(0);
+  const [replayPlaying,setReplayPlaying]=useState(false);
+  const [replaySpeed,setReplaySpeed]=useState(650);
+
+  // Drawing / Market Marking state
+  const [drawTool,setDrawTool]=useState<DrawTool>('pan');
+  const [drawColor,setDrawColor]=useState('#F59E0B');
+  const [drawDashed,setDrawDashed]=useState(false);
+  const [drawings,setDrawings]=useState<ChartDrawing[]>([]);
+
+  // $100 Paper Trading Account state
+  const [acct,setAcct]=useState<PaperAccount>(()=>{
+    if(typeof window!=='undefined'){
+      try{
+        const raw=localStorage.getItem('aurumCosmicAcctV1');
+        if(raw){ const p=JSON.parse(raw); if(typeof p.balance==='number') return p; }
+      }catch{}
+    }
+    return {initialBalance:100,balance:100,positions:[],history:[]};
+  });
+
+  useEffect(()=>{
+    if(typeof window!=='undefined') localStorage.setItem('aurumCosmicAcctV1',JSON.stringify(acct));
+  },[acct]);
+
+  useEffect(()=>{
+    if(typeof window!=='undefined'){
+      try{
+        const raw=localStorage.getItem(`aurumDrawings_${timeframe}`);
+        setDrawings(raw?JSON.parse(raw):[]);
+      }catch{ setDrawings([]); }
+    }
+  },[timeframe]);
+
+  const saveDrawings=useCallback((next:ChartDrawing[])=>{
+    setDrawings(next);
+    if(typeof window!=='undefined') localStorage.setItem(`aurumDrawings_${timeframe}`,JSON.stringify(next));
+  },[timeframe]);
+
+  const onAddDrawing=useCallback((d:ChartDrawing)=>{
+    saveDrawings([...drawings,d]);
+  },[drawings,saveDrawings]);
 
   const [hoveredCandle,setHoveredCandle]=useState<Candle|null>(null);
   const [cursorInChart,setCursorInChart]=useState(false);
@@ -2416,36 +2758,133 @@ const Terminal: FC=()=>{
 
   useEffect(()=>{ loadData(timeframe); },[timeframe,loadData]);
 
+  const activeCandles=useMemo(()=>{
+    if(!candles.length) return [];
+    if(replayMode) return candles.slice(0,Math.max(30,Math.min(candles.length,replayIdx+1)));
+    return candles;
+  },[candles,replayMode,replayIdx]);
+
   // ── Detect zones when candles/concepts change ──
   useEffect(()=>{
-    if(candles.length<30) return;
-    const z=detectSMC(candles,Array.from(activeIds));
+    if(activeCandles.length<30) return;
+    const z=detectSMC(activeCandles,Array.from(activeIds));
     setZones(z);
-  },[candles,activeIds]);
+    setScenarios(runAnalysis(activeCandles,z));
+  },[activeCandles,activeIds]);
+
+  const evaluateReplayBar=useCallback((bar:Candle)=>{
+    setAcct(prev=>{
+      if(!prev.positions.length) return prev;
+      let balance=prev.balance;
+      const remaining:PaperPosition[]=[];
+      const newHist:ClosedTrade[]=[];
+      for(const pos of prev.positions){
+        let exitPx:number|null=null, reason='';
+        if(pos.side==='BUY'){
+          if(pos.sl!==null&&bar.l<=pos.sl){ exitPx=pos.sl; reason='Stop Loss'; }
+          else if(pos.tp!==null&&bar.h>=pos.tp){ exitPx=pos.tp; reason='Take Profit'; }
+        } else {
+          if(pos.sl!==null&&bar.h>=pos.sl){ exitPx=pos.sl; reason='Stop Loss'; }
+          else if(pos.tp!==null&&bar.l<=pos.tp){ exitPx=pos.tp; reason='Take Profit'; }
+        }
+        if(exitPx!==null){
+          const pnl=(pos.side==='BUY'?(exitPx-pos.entry):(pos.entry-exitPx))*pos.units;
+          balance=Math.max(0,balance+pnl);
+          newHist.push({id:pos.id,side:pos.side,entry:pos.entry,exit:exitPx,units:pos.units,margin:pos.margin,pnl,reason,openTime:pos.openTime,closeTime:bar.t,balanceAfter:balance,mode:pos.mode});
+        } else {
+          remaining.push(pos);
+        }
+      }
+      if(!newHist.length) return prev;
+      return {...prev,balance,positions:remaining,history:[...newHist,...prev.history].slice(0,200)};
+    });
+  },[]);
+
+  useEffect(()=>{
+    if(!replayMode||!replayPlaying) return;
+    const id=setInterval(()=>{
+      setReplayIdx(i=>{
+        if(i>=candles.length-1){ setReplayPlaying(false); return i; }
+        const nxt=i+1;
+        if(candles[nxt]) evaluateReplayBar(candles[nxt]);
+        return nxt;
+      });
+    },replaySpeed);
+    return ()=>clearInterval(id);
+  },[replayMode,replayPlaying,replaySpeed,candles,evaluateReplayBar]);
+
+  const toggleReplay=useCallback(()=>{
+    setReplayMode(m=>{
+      const nxt=!m;
+      if(nxt&&candles.length) setReplayIdx(Math.max(30,Math.floor(candles.length*0.45)));
+      setReplayPlaying(false);
+      return nxt;
+    });
+  },[candles.length]);
+
+  const handlePlaceOrder=useCallback((side:'BUY'|'SELL',margin:number,lev:number,sl:number|null,tp:number|null):string|null=>{
+    if(!activeCandles.length) return 'Wait for market data to load.';
+    const px=activeCandles[activeCandles.length-1].c;
+    const used=acct.positions.reduce((s,p)=>s+p.margin,0);
+    const upnl=acct.positions.reduce((s,p)=>s+(p.side==='BUY'?(px-p.entry):(p.entry-px))*p.units,0);
+    const free=Math.max(0,acct.balance+upnl-used);
+    if(!Number.isFinite(margin)||margin<=0) return 'Enter margin > $0.';
+    if(margin>free+0.001) return `Insufficient free margin ($${free.toFixed(2)}).`;
+    const execPx=side==='BUY'?px+0.12:px-0.12;
+    if(sl!==null&&((side==='BUY'&&sl>=execPx)||(side==='SELL'&&sl<=execPx))) return 'Invalid Stop Loss side.';
+    if(tp!==null&&((side==='BUY'&&tp<=execPx)||(side==='SELL'&&tp>=execPx))) return 'Invalid Take Profit side.';
+    const units=(margin*lev)/execPx;
+    setAcct(prev=>({
+      ...prev,
+      positions:[...prev.positions,{id:Date.now()+Math.random().toString(16).slice(2,6),side,entry:execPx,margin,leverage:lev,units,sl,tp,openTime:activeCandles[activeCandles.length-1].t,mode:replayMode?'REPLAY':'LIVE'}]
+    }));
+    return null;
+  },[activeCandles,acct.balance,acct.positions,replayMode]);
+
+  const handleClosePos=useCallback((id:string)=>{
+    const px=activeCandles.length?activeCandles[activeCandles.length-1].c:0;
+    const t=activeCandles.length?activeCandles[activeCandles.length-1].t:Math.floor(Date.now()/1000);
+    setAcct(prev=>{
+      const pos=prev.positions.find(p=>p.id===id);
+      if(!pos) return prev;
+      const pnl=(pos.side==='BUY'?(px-pos.entry):(pos.entry-px))*pos.units;
+      const balance=Math.max(0,prev.balance+pnl);
+      return {
+        ...prev,
+        balance,
+        positions:prev.positions.filter(p=>p.id!==id),
+        history:[{id:pos.id,side:pos.side,entry:pos.entry,exit:px,units:pos.units,margin:pos.margin,pnl,reason:'Manual',openTime:pos.openTime,closeTime:t,balanceAfter:balance,mode:pos.mode},...prev.history].slice(0,200)
+      };
+    });
+  },[activeCandles]);
+
+  const handleResetAcct=useCallback(()=>{
+    setAcct({initialBalance:100,balance:100,positions:[],history:[]});
+  },[]);
 
   // ── Analyze ──
   const doAnalysis=useCallback(()=>{
-    const sc=runAnalysis(candles,zones);
+    const sc=runAnalysis(activeCandles,zones);
     setScenarios(sc);
     setAnalysisTs(Date.now());
     setAnalysisOpen(true);
-  },[candles,zones]);
+  },[activeCandles,zones]);
 
   // ── FUTURE ──
   const doFuture=useCallback(()=>{
     const allIds=new Set<SMCId>(SMC_IDS);
     setActiveIds(allIds);
     // After state update we need zones recalculated — do it inline
-    const allZones=detectSMC(candles,SMC_IDS);
+    const allZones=detectSMC(activeCandles,SMC_IDS);
     setZones(allZones);
-    const nodes=computeFutureNodes(candles,allZones,timeframe);
+    const nodes=computeFutureNodes(activeCandles,allZones,timeframe);
     setFutureNodes(nodes);
     setShowFuture(true);
-    const sc=runAnalysis(candles,allZones);
+    const sc=runAnalysis(activeCandles,allZones);
     setScenarios(sc);
     setAnalysisTs(Date.now());
     setAnalysisOpen(true);
-  },[candles,timeframe]);
+  },[activeCandles,timeframe]);
 
   const toggleId=useCallback((id:SMCId)=>{
     setActiveIds(prev=>{
@@ -2461,8 +2900,8 @@ const Terminal: FC=()=>{
   const bullScore=visibleZones.filter(z=>z.dir==='bull').length;
   const bearScore=visibleZones.filter(z=>z.dir==='bear').length;
 
-  const currentPrice=candles.length?candles[candles.length-1].c:0;
-  const prevClose=candles.length>1?candles[candles.length-2].c:currentPrice;
+  const currentPrice=activeCandles.length?activeCandles[activeCandles.length-1].c:0;
+  const prevClose=activeCandles.length>1?activeCandles[activeCandles.length-2].c:currentPrice;
   const priceChg=currentPrice-prevClose;
   const pricePct=prevClose?((priceChg/prevClose)*100):0;
 
@@ -2625,6 +3064,10 @@ const Terminal: FC=()=>{
 
         {/* Controls */}
         <div className="flex items-center gap-1.5">
+          <button onClick={toggleReplay}
+            className={`px-2.5 py-1.5 rounded-lg text-xs font-mono font-bold transition-all border ${replayMode?'bg-cyan-600 border-cyan-400 text-black':'btn-cosmic text-cyan-300'}`}>
+            ⟳ REPLAY
+          </button>
           <button onClick={()=>loadData(timeframe)} className="btn-cosmic p-1.5 rounded-lg" title="Refresh" aria-label="Refresh data">↻</button>
           <button onClick={hideAllZones} className={`px-2 py-1.5 rounded-lg text-xs font-mono transition-all border ${hideAll?'bg-rose-900/30 border-rose-900/50 text-rose-400':'btn-cosmic'}`}>
             {hideAll?`SHOW ALL`:`HIDE ALL`}{!hideAll&&zones.length>0&&<span className="ml-1 opacity-60">({zones.filter(z=>!z.hidden).length})</span>}
@@ -2647,6 +3090,55 @@ const Terminal: FC=()=>{
           <span className="text-purple-400/60">Synthetic data — not real prices. Set TWELVE_DATA_API_KEY or FINNHUB_API_KEY in .env.local for live data.</span>
         </div>
       )}
+
+      {/* ── Replay / Backtest Bar ── */}
+      {replayMode&&candles.length>0&&(
+        <div className="shrink-0 flex items-center gap-3 px-4 py-1.5 bg-cyan-950/40 border-b border-cyan-500/40 text-xs font-mono z-20 flex-wrap">
+          <button onClick={()=>setReplayPlaying(p=>!p)} className="px-2.5 py-1 rounded bg-cyan-500 text-black font-bold">
+            {replayPlaying?'⏸ Pause':'▶ Play'}
+          </button>
+          <button onClick={()=>setReplayIdx(i=>Math.max(30,i-1))} className="px-2 py-1 rounded bg-slate-800 text-slate-200">◀ -1</button>
+          <button onClick={()=>{const nxt=Math.min(candles.length-1,replayIdx+1);if(nxt>replayIdx&&candles[nxt])evaluateReplayBar(candles[nxt]);setReplayIdx(nxt);}} className="px-2 py-1 rounded bg-slate-800 text-slate-200">+1 ▶</button>
+          <div className="flex items-center gap-1">
+            {[['1x',650],['2x',320],['5x',140],['10x',55]].map(([lbl,ms])=>(
+              <button key={lbl} onClick={()=>setReplaySpeed(Number(ms))}
+                className={`px-1.5 py-0.5 rounded ${replaySpeed===ms?'bg-amber-500 text-black font-bold':'bg-slate-800 text-slate-400'}`}>{lbl}</button>
+            ))}
+          </div>
+          <input type="range" min={30} max={candles.length-1} value={replayIdx}
+            onChange={e=>setReplayIdx(Number(e.target.value))}
+            className="flex-1 min-w-[140px] accent-cyan-400 cursor-pointer"/>
+          <span className="text-cyan-300">
+            Bar {replayIdx+1}/{candles.length} · {new Date((candles[replayIdx]?.t||0)*1000).toLocaleDateString()}
+          </span>
+          <span className="text-amber-300">
+            Trades: {acct.history.length} · Bal: ${acct.balance.toFixed(2)}
+          </span>
+        </div>
+      )}
+
+      {/* ── Drawing / Market Marking Toolbar ── */}
+      <div className="shrink-0 flex items-center gap-1.5 px-4 py-1 bg-black/50 border-b border-slate-800/80 text-[11px] font-mono z-20 flex-wrap">
+        <span className="text-slate-500 mr-1">MARK:</span>
+        {([['pan','✋ Pan'],['trend','╱ Trend'],['hline','― H-Line'],['rect','▭ Rect'],['ray','↗ Ray'],['measure','📏 Measure'],['note','T Note']] as [DrawTool,string][]).map(([id,lbl])=>(
+          <button key={id} onClick={()=>setDrawTool(id)}
+            className={`px-2 py-0.5 rounded border transition-all ${drawTool===id?'bg-amber-500/20 border-amber-400 text-amber-300':'bg-slate-900/70 border-slate-800 text-slate-400 hover:text-white'}`}>
+            {lbl}
+          </button>
+        ))}
+        <span className="text-slate-700 mx-1">|</span>
+        {['#F59E0B','#10B981','#F43F5E','#38BDF8','#A855F7','#E2E8F0'].map(col=>(
+          <button key={col} onClick={()=>setDrawColor(col)}
+            className={`w-4 h-4 rounded border ${drawColor===col?'border-white scale-110':'border-slate-700'}`}
+            style={{background:col}} title={col}/>
+        ))}
+        <span className="text-slate-700 mx-1">|</span>
+        <button onClick={()=>setDrawDashed(d=>!d)} className={`px-2 py-0.5 rounded border ${drawDashed?'border-cyan-400 text-cyan-300':'border-slate-800 text-slate-400'}`}>
+          {drawDashed?'┄ Dashed':'― Solid'}
+        </button>
+        <button onClick={()=>saveDrawings(drawings.slice(0,-1))} className="px-2 py-0.5 rounded border border-slate-800 text-slate-400 hover:text-white">↶ Undo</button>
+        <button onClick={()=>saveDrawings([])} className="px-2 py-0.5 rounded border border-slate-800 text-rose-400 hover:bg-rose-950/40">🗑 Clear</button>
+      </div>
 
       {/* ── Main area ── */}
       <div className="flex-1 flex overflow-hidden">
@@ -2691,9 +3183,9 @@ const Terminal: FC=()=>{
               <button onClick={()=>loadData(timeframe)} className="btn-cosmic px-4 py-2 rounded-lg text-sm font-mono">Retry</button>
             </div>
           )}
-          {candles.length>0&&(
+          {activeCandles.length>0&&(
             <ChartCanvas
-              candles={candles}
+              candles={activeCandles}
               chartType={chartType}
               zones={shouldHideAll?[]:zones}
               activeIds={activeIds}
@@ -2701,6 +3193,12 @@ const Terminal: FC=()=>{
               showFuture={showFuture}
               timeframe={timeframe}
               sensitivity={sensitivity}
+              drawings={drawings}
+              drawTool={drawTool}
+              drawColor={drawColor}
+              drawDashed={drawDashed}
+              onAddDrawing={onAddDrawing}
+              positions={acct.positions}
               onHover={(c,x,y)=>{ setHoveredCandle(c); void x; void y; }}
               onZoneClick={(z,x,y)=>setInspector({zone:z,x,y})}
             />
@@ -2733,7 +3231,11 @@ const Terminal: FC=()=>{
             bearScore={bearScore}
             isOpen={analysisOpen}
             onClose={()=>setAnalysisOpen(false)}
-            htfBias={computeHTFBias(candles)}
+            htfBias={computeHTFBias(activeCandles)}
+            acct={acct}
+            onPlaceOrder={handlePlaceOrder}
+            onClosePos={handleClosePos}
+            onResetAcct={handleResetAcct}
           />
         )}
       </div>
