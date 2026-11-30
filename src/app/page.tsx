@@ -1452,6 +1452,7 @@ const ChartCanvas: FC<ChartProps> = ({
   const rafRef=useRef<number>(0);
   const stateRef=useRef<ChartState>({offset:0,barWidth:12,priceMin:0,priceMax:1,priceRange:1});
   const dragRef=useRef<{type:'pan'|'priceScale';startX:number;startY:number;startOffset:number;startPriceRange:number}|null>(null);
+  const touchRef=useRef<{mode:'pan'|'pinch';x:number;offset:number;dist:number;bw:number}|null>(null);
   const draftRef=useRef<ChartDrawing|null>(null);
   const hoverRef=useRef<{barIdx:number;x:number;y:number}|null>(null);
   const candlesRef=useRef<Candle[]>([]);
@@ -2183,6 +2184,90 @@ const ChartCanvas: FC<ChartProps> = ({
   const onDblClick=useCallback(()=>{ stateRef.current.priceRange=1; scheduleDraw(); },[scheduleDraw]);
   const onMouseLeave=useCallback(()=>{ hoverRef.current=null; setShowZoomPill(false); scheduleDraw(); onHover(null,0,0); },[scheduleDraw,onHover]);
 
+  const onTouchStart=useCallback((e:React.TouchEvent)=>{
+    const cv=cvRef.current; if(!cv) return;
+    const rect=cv.getBoundingClientRect();
+    if(e.touches.length===2){
+      const d=Math.hypot(e.touches[0].clientX-e.touches[1].clientX,e.touches[0].clientY-e.touches[1].clientY);
+      touchRef.current={mode:'pinch',x:0,offset:stateRef.current.offset,dist:d,bw:stateRef.current.barWidth};
+      return;
+    }
+    if(e.touches.length===1){
+      const t=e.touches[0];
+      const x=t.clientX-rect.left, y=t.clientY-rect.top;
+      const s=stateRef.current, dc=getDisplayCandles();
+      if(drawTool==='erase'){
+        const hit=findDrawingAt(x,y);
+        if(hit) onDeleteDrawing(hit.id);
+        return;
+      }
+      if(drawTool!=='pan'){
+        const b1=s.offset+x/s.barWidth-0.5;
+        const clamped=Math.max(0,Math.min(dc.length-1,Math.round(b1)));
+        const t1=dc[clamped]?.t??Math.floor(Date.now()/1000);
+        const p1=parseFloat(priceAtY(y,cv.clientHeight-32,s));
+        if(drawTool==='hline'){
+          onAddDrawing({id:Date.now()+Math.random().toString(16).slice(2,6),type:'hline',t1,b1,p1,color:drawColor,dashed:drawDashed});
+        } else if(drawTool==='note'){
+          setNoteInput({x,y,t1,b1,p1,val:''});
+        } else {
+          draftRef.current={id:Date.now()+Math.random().toString(16).slice(2,6),type:drawTool,t1,b1,p1,t2:t1,b2:b1,p2:p1,color:drawColor,dashed:drawDashed};
+          scheduleDraw();
+        }
+        return;
+      }
+      touchRef.current={mode:'pan',x:t.clientX,offset:s.offset,dist:0,bw:s.barWidth};
+      const barIdx=Math.round(s.offset+x/s.barWidth-.5);
+      hoverRef.current={barIdx,x,y};
+      onHover(barIdx>=0&&barIdx<dc.length?dc[barIdx]:null,x,y);
+      scheduleDraw();
+    }
+  },[drawTool,drawColor,drawDashed,getDisplayCandles,onAddDrawing,onDeleteDrawing,findDrawingAt,onHover,scheduleDraw]);
+
+  const onTouchMove=useCallback((e:React.TouchEvent)=>{
+    const cv=cvRef.current; if(!cv) return;
+    const rect=cv.getBoundingClientRect();
+    const s=stateRef.current, dc=getDisplayCandles();
+    if(e.touches.length===2&&touchRef.current?.mode==='pinch'){
+      const d=Math.hypot(e.touches[0].clientX-e.touches[1].clientX,e.touches[0].clientY-e.touches[1].clientY);
+      if(touchRef.current.dist>0){
+        s.barWidth=Math.max(2,Math.min(80,touchRef.current.bw*(d/touchRef.current.dist)));
+        scheduleDraw();
+      }
+      return;
+    }
+    if(e.touches.length===1){
+      const t=e.touches[0];
+      const x=t.clientX-rect.left, y=t.clientY-rect.top;
+      if(draftRef.current){
+        const b2=s.offset+x/s.barWidth-0.5;
+        const clamped=Math.max(0,Math.min(dc.length-1,Math.round(b2)));
+        draftRef.current.b2=b2;
+        draftRef.current.t2=dc[clamped]?.t??draftRef.current.t1;
+        draftRef.current.p2=parseFloat(priceAtY(y,cv.clientHeight-32,s));
+        scheduleDraw();
+        return;
+      }
+      if(touchRef.current?.mode==='pan'){
+        const dx=t.clientX-touchRef.current.x;
+        s.offset=Math.max(0,touchRef.current.offset-dx/s.barWidth);
+        const barIdx=Math.round(s.offset+x/s.barWidth-.5);
+        hoverRef.current={barIdx,x,y};
+        onHover(barIdx>=0&&barIdx<dc.length?dc[barIdx]:null,x,y);
+        scheduleDraw();
+      }
+    }
+  },[getDisplayCandles,onHover,scheduleDraw]);
+
+  const onTouchEnd=useCallback(()=>{
+    touchRef.current=null;
+    if(draftRef.current){
+      onAddDrawing(draftRef.current);
+      draftRef.current=null;
+      scheduleDraw();
+    }
+  },[onAddDrawing,scheduleDraw]);
+
   const zoomIn=()=>{ stateRef.current.barWidth=Math.min(80,stateRef.current.barWidth*1.2); scheduleDraw(); };
   const zoomOut=()=>{ stateRef.current.barWidth=Math.max(2,stateRef.current.barWidth*.83); scheduleDraw(); };
   const zoom1Y=()=>{ autoFit(); scheduleDraw(); };
@@ -2205,6 +2290,9 @@ const ChartCanvas: FC<ChartProps> = ({
         onClick={onCanvasClick}
         onMouseLeave={onMouseLeave}
         onDoubleClick={onDblClick}
+        onTouchStart={onTouchStart}
+        onTouchMove={onTouchMove}
+        onTouchEnd={onTouchEnd}
         onContextMenu={e=>{
           e.preventDefault();
           const cv=cvRef.current; if(!cv) return;
@@ -2891,6 +2979,10 @@ const Terminal: FC=()=>{
   });
 
   useEffect(()=>{
+    if(typeof window!=='undefined'&&window.innerWidth<1024){
+      setSidebarOpen(false);
+      setAnalysisOpen(false);
+    }
     const onKey=(e:KeyboardEvent)=>{ if(e.key==='Escape') setDrawTool('pan'); };
     window.addEventListener('keydown',onKey);
     return ()=>window.removeEventListener('keydown',onKey);
@@ -3122,11 +3214,15 @@ const Terminal: FC=()=>{
 
   return (
     <div className="fixed inset-0 flex flex-col" style={{background:'#060812'}}>
-      <CosmicCursor isChart={cursorInChart} cursorMode={cursorMode} hoveredCandle={hoveredCandle}/>
+      <div className="hidden lg:block">
+        <CosmicCursor isChart={cursorInChart} cursorMode={cursorMode} hoveredCandle={hoveredCandle}/>
+      </div>
       <div className="scan-overlay"/>
 
       {/* ── Top Header ── */}
-      <header className="shrink-0 flex items-center gap-3 px-4 h-12 border-b border-cyan-900/30 bg-black/40 backdrop-blur z-20">
+      <header className="shrink-0 flex flex-wrap lg:flex-nowrap items-center gap-2 lg:gap-3 px-2.5 lg:px-4 py-1.5 lg:py-0 min-h-[3rem] lg:h-12 border-b border-cyan-900/30 bg-black/40 backdrop-blur z-20">
+        {/* Mobile/Tablet Drawer Toggles */}
+        <button onClick={()=>setSidebarOpen(o=>!o)} className="lg:hidden btn-cosmic px-2 py-1 rounded text-xs font-mono text-cyan-300">☰ SMC</button>
         {/* Logo */}
         <div className="flex items-center gap-2 mr-2">
           <span className="text-amber-400 text-xl" style={{filter:'drop-shadow(0 0 8px #F59E0B)'}}>⬡</span>
@@ -3278,6 +3374,9 @@ const Terminal: FC=()=>{
             ◈ FUTURE
           </button>
           <button onClick={doAnalysis} className="btn-emerald px-3 py-1.5 rounded-lg text-xs font-mono font-bold tracking-widest">⊕ ANALYZE</button>
+          <button onClick={()=>setAnalysisOpen(o=>!o)} className="lg:hidden px-2.5 py-1.5 rounded-lg text-xs font-mono font-bold bg-emerald-950/60 border border-emerald-500/40 text-emerald-300">
+            💼 ${acct.balance.toFixed(0)}
+          </button>
         </div>
       </header>
 
@@ -3376,10 +3475,14 @@ const Terminal: FC=()=>{
       </div>
 
       {/* ── Main area ── */}
-      <div className="flex-1 flex overflow-hidden">
+      <div className="flex-1 flex overflow-hidden relative">
+        {/* Mobile/Tablet Backdrop */}
+        {(sidebarOpen||analysisOpen)&&(
+          <div className="lg:hidden fixed inset-0 bg-black/60 z-30" onClick={()=>{setSidebarOpen(false);setAnalysisOpen(false);}}/>
+        )}
         {/* Left sidebar */}
         {!fullChart&&(
-          <div className="relative shrink-0 flex">
+          <div className={`${sidebarOpen?'fixed inset-y-0 left-0 z-40':'hidden'} lg:static lg:z-auto lg:flex relative shrink-0`}>
             <button
               onClick={()=>setSidebarOpen(o=>!o)}
               className="absolute -right-3 top-1/2 -translate-y-1/2 z-30 w-6 h-12 glass rounded-r-lg flex items-center justify-center text-slate-500 hover:text-cyan-400 transition-all border-r border-t border-b border-cyan-900/30"
@@ -3456,26 +3559,28 @@ const Terminal: FC=()=>{
         </div>
 
         {/* Right panel */}
-        {!fullChart&&(
-          <AnalysisPanel
-            scenarios={scenarios}
-            zones={zones}
-            activeIds={activeIds}
-            currentPrice={currentPrice}
-            timeframe={timeframe}
-            ts={analysisTs}
-            futureNodes={futureNodes}
-            showFuture={showFuture}
-            bullScore={bullScore}
-            bearScore={bearScore}
-            isOpen={analysisOpen}
-            onClose={()=>setAnalysisOpen(false)}
-            htfBias={computeHTFBias(activeCandles)}
-            acct={acct}
-            onPlaceOrder={handlePlaceOrder}
-            onClosePos={handleClosePos}
-            onResetAcct={handleResetAcct}
-          />
+        {!fullChart&&analysisOpen&&(
+          <div className="fixed inset-y-0 right-0 z-40 lg:static lg:z-auto max-w-full flex">
+            <AnalysisPanel
+              scenarios={scenarios}
+              zones={zones}
+              activeIds={activeIds}
+              currentPrice={currentPrice}
+              timeframe={timeframe}
+              ts={analysisTs}
+              futureNodes={futureNodes}
+              showFuture={showFuture}
+              bullScore={bullScore}
+              bearScore={bearScore}
+              isOpen={analysisOpen}
+              onClose={()=>setAnalysisOpen(false)}
+              htfBias={computeHTFBias(activeCandles)}
+              acct={acct}
+              onPlaceOrder={handlePlaceOrder}
+              onClosePos={handleClosePos}
+              onResetAcct={handleResetAcct}
+            />
+          </div>
         )}
       </div>
 
