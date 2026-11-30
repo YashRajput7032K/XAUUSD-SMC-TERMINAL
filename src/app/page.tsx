@@ -18,13 +18,14 @@ type BootStep = 'password'|'animation'|'countdown'|'terminal';
 type Direction = 'bull'|'bear';
 type Sensitivity = 'low'|'med'|'high';
 type CursorMode = 'reticle'|'crosshair'|'dot'|'loupe';
-type DrawTool = 'pan'|'trend'|'hline'|'rect'|'ray'|'measure'|'note';
+type DrawTool = 'pan'|'trend'|'hline'|'rect'|'ray'|'measure'|'note'|'erase';
 
 interface ChartDrawing {
   id: string;
-  type: Exclude<DrawTool, 'pan'>;
+  type: Exclude<DrawTool, 'pan'|'erase'>;
   t1: number; p1: number;
   t2?: number; p2?: number;
+  b1?: number; b2?: number;
   color: string;
   dashed?: boolean;
   text?: string;
@@ -48,6 +49,8 @@ interface ClosedTrade {
   side: 'BUY'|'SELL';
   entry: number;
   exit: number;
+  sl: number|null;
+  tp: number|null;
   units: number;
   margin: number;
   pnl: number;
@@ -1431,15 +1434,18 @@ interface ChartProps {
   drawTool: DrawTool;
   drawColor: string;
   drawDashed: boolean;
+  drawLocked: boolean;
   onAddDrawing: (d: ChartDrawing) => void;
+  onDeleteDrawing: (id: string) => void;
   positions: PaperPosition[];
+  closedTrades: ClosedTrade[];
   onHover: (c:Candle|null,x:number,y:number)=>void;
   onZoneClick: (z:SMCZone,x:number,y:number)=>void;
 }
 
 const ChartCanvas: FC<ChartProps> = ({
   candles,chartType,zones,activeIds,futureNodes,showFuture,
-  timeframe,sensitivity,drawings,drawTool,drawColor,drawDashed,onAddDrawing,positions,onHover,onZoneClick,
+  timeframe,sensitivity,drawings,drawTool,drawColor,drawDashed,drawLocked,onAddDrawing,onDeleteDrawing,positions,closedTrades,onHover,onZoneClick,
 })=>{
   const cvRef=useRef<HTMLCanvasElement>(null);
   const rafRef=useRef<number>(0);
@@ -1769,13 +1775,19 @@ const ChartCanvas: FC<ChartProps> = ({
       ctx.restore();
     }
 
-    // ── Open Paper Positions (Entry / SL / TP) ──
+    // ── Open & Saved Paper Trade Markers (Buy/Sell Entry + TP + SL) ──
+    const timeToBarX=(t:number)=>{
+      if(!dc.length) return 0;
+      const idx=dc.findIndex(c=>c.t>=t);
+      const bi=idx>=0?idx:dc.length-1+Math.round((t-dc[dc.length-1].t)/SEC);
+      return barToX(bi,s);
+    };
     for(const pos of positions){
       const drawPosLine=(val:number,col:string,lbl:string)=>{
         const y=priceToY(val,H-TIME_AXIS_H,s);
         if(y<0||y>H-TIME_AXIS_H) return;
         ctx.save();
-        ctx.setLineDash([5,3]); ctx.strokeStyle=col; ctx.lineWidth=1.2;
+        ctx.setLineDash([5,3]); ctx.strokeStyle=col; ctx.lineWidth=1.4;
         ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(W-PRICE_AXIS_W,y); ctx.stroke();
         ctx.setLineDash([]);
         ctx.fillStyle=col; ctx.fillRect(W-PRICE_AXIS_W,y-8,PRICE_AXIS_W,16);
@@ -1786,10 +1798,37 @@ const ChartCanvas: FC<ChartProps> = ({
       drawPosLine(pos.entry, pos.side==='BUY'?'#10B981':'#F43F5E', `${pos.side} ${pos.entry.toFixed(1)}`);
       if(pos.sl) drawPosLine(pos.sl, '#F43F5E', `SL ${pos.sl.toFixed(1)}`);
       if(pos.tp) drawPosLine(pos.tp, '#10B981', `TP ${pos.tp.toFixed(1)}`);
+      const ex=timeToBarX(pos.openTime), ey=priceToY(pos.entry,H-TIME_AXIS_H,s);
+      if(ex>=0&&ex<=W-PRICE_AXIS_W&&ey>=0&&ey<=H-TIME_AXIS_H){
+        ctx.save();
+        ctx.fillStyle=pos.side==='BUY'?'#10B981':'#F43F5E';
+        ctx.beginPath(); ctx.arc(ex,ey,5,0,Math.PI*2); ctx.fill();
+        ctx.font='bold 10px monospace';
+        ctx.fillText(pos.side==='BUY'?`▲ BUY $${pos.entry.toFixed(2)}`:`▼ SELL $${pos.entry.toFixed(2)}`, ex+8, ey-6);
+        ctx.restore();
+      }
+    }
+    for(const tr of closedTrades.slice(0,25)){
+      const ex=timeToBarX(tr.openTime), ey=priceToY(tr.entry,H-TIME_AXIS_H,s);
+      const cx=timeToBarX(tr.closeTime), cy=priceToY(tr.exit,H-TIME_AXIS_H,s);
+      ctx.save();
+      ctx.strokeStyle=tr.pnl>=0?'rgba(16,185,129,0.55)':'rgba(244,63,94,0.55)';
+      ctx.setLineDash([3,3]); ctx.lineWidth=1.1;
+      ctx.beginPath(); ctx.moveTo(ex,ey); ctx.lineTo(cx,cy); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle=tr.side==='BUY'?'#10B981':'#F43F5E';
+      ctx.font='bold 9px monospace';
+      ctx.fillText(tr.side==='BUY'?'▲B':'▼S', ex-6, ey-6);
+      ctx.fillStyle=tr.pnl>=0?'#10B981':'#F43F5E';
+      ctx.fillText(`${tr.pnl>=0?'+':''}$${tr.pnl.toFixed(2)}`, cx+4, cy-4);
+      if(tr.tp){ const ty=priceToY(tr.tp,H-TIME_AXIS_H,s); ctx.fillStyle='#10B98188'; ctx.fillRect(ex-3,ty-1,24,2); }
+      if(tr.sl){ const sy=priceToY(tr.sl,H-TIME_AXIS_H,s); ctx.fillStyle='#F43F5E88'; ctx.fillRect(ex-3,sy-1,24,2); }
+      ctx.restore();
     }
 
-    // ── User Drawings & Markings ──
-    const timeToX=(t:number)=>{
+    // ── User Drawings & Markings (locked to exact bar & price) ──
+    const timeToX=(t:number,b?:number)=>{
+      if(typeof b==='number'&&Number.isFinite(b)) return barToX(b,s);
       if(!dc.length) return 0;
       const idx=dc.findIndex(c=>c.t>=t);
       const bi=idx>=0?idx:dc.length-1+Math.round((t-dc[dc.length-1].t)/SEC);
@@ -1809,8 +1848,8 @@ const ChartCanvas: FC<ChartProps> = ({
         ctx.fillStyle='#0f172a'; ctx.fillRect(6,y-14,68,14);
         ctx.fillStyle=d.color; ctx.font='bold 9px monospace'; ctx.fillText(`$${d.p1.toFixed(2)}`,9,y-4);
       } else if(d.type==='trend'||d.type==='ray'){
-        const x1=timeToX(d.t1), y1=priceToY(d.p1,H-TIME_AXIS_H,s);
-        const x2=timeToX(d.t2??d.t1), y2=priceToY(d.p2??d.p1,H-TIME_AXIS_H,s);
+        const x1=timeToX(d.t1,d.b1), y1=priceToY(d.p1,H-TIME_AXIS_H,s);
+        const x2=timeToX(d.t2??d.t1,d.b2??d.b1), y2=priceToY(d.p2??d.p1,H-TIME_AXIS_H,s);
         ctx.beginPath(); ctx.moveTo(x1,y1); ctx.lineTo(x2,y2); ctx.stroke();
         ctx.setLineDash([]);
         ctx.beginPath(); ctx.arc(x1,y1,3,0,Math.PI*2); ctx.fill();
@@ -1823,8 +1862,8 @@ const ChartCanvas: FC<ChartProps> = ({
           ctx.closePath(); ctx.fill();
         }
       } else if(d.type==='rect'||d.type==='measure'){
-        const x1=timeToX(d.t1), y1=priceToY(d.p1,H-TIME_AXIS_H,s);
-        const x2=timeToX(d.t2??d.t1), y2=priceToY(d.p2??d.p1,H-TIME_AXIS_H,s);
+        const x1=timeToX(d.t1,d.b1), y1=priceToY(d.p1,H-TIME_AXIS_H,s);
+        const x2=timeToX(d.t2??d.t1,d.b2??d.b1), y2=priceToY(d.p2??d.p1,H-TIME_AXIS_H,s);
         const rx=Math.min(x1,x2), ry=Math.min(y1,y2), rw=Math.abs(x2-x1), rh=Math.abs(y2-y1);
         ctx.globalAlpha=0.16; ctx.fillRect(rx,ry,rw,rh);
         ctx.globalAlpha=0.92; ctx.strokeRect(rx,ry,rw,rh);
@@ -1835,7 +1874,7 @@ const ChartCanvas: FC<ChartProps> = ({
           ctx.fillStyle=d.color; ctx.font='bold 10px monospace'; ctx.fillText(lbl,rx+8,ry+15);
         }
       } else if(d.type==='note'){
-        const x1=timeToX(d.t1), y1=priceToY(d.p1,H-TIME_AXIS_H,s);
+        const x1=timeToX(d.t1,d.b1), y1=priceToY(d.p1,H-TIME_AXIS_H,s);
         ctx.setLineDash([]);
         ctx.beginPath(); ctx.arc(x1,y1,3.5,0,Math.PI*2); ctx.fill();
         const txt=d.text||'Note';
@@ -1977,6 +2016,38 @@ const ChartCanvas: FC<ChartProps> = ({
     scheduleDraw();
   },[cfg,scheduleDraw]);
 
+  const findDrawingAt=useCallback((mx:number,my:number):ChartDrawing|null=>{
+    const cv=cvRef.current; if(!cv) return null;
+    const s=stateRef.current, dc=getDisplayCandles(), SEC=TF_SEC[timeframe], H=cv.clientHeight-32;
+    const toX=(t:number,b?:number)=>{
+      if(typeof b==='number'&&Number.isFinite(b)) return barToX(b,s);
+      if(!dc.length) return 0;
+      const idx=dc.findIndex(c=>c.t>=t);
+      const bi=idx>=0?idx:dc.length-1+Math.round((t-dc[dc.length-1].t)/SEC);
+      return barToX(bi,s);
+    };
+    const distSeg=(px:number,py:number,x1:number,y1:number,x2:number,y2:number)=>{
+      const dx=x2-x1, dy=y2-y1, len2=dx*dx+dy*dy;
+      if(len2===0) return Math.hypot(px-x1,py-y1);
+      const t=Math.max(0,Math.min(1,((px-x1)*dx+(py-y1)*dy)/len2));
+      return Math.hypot(px-(x1+t*dx),py-(y1+t*dy));
+    };
+    for(let i=drawings.length-1;i>=0;i--){
+      const d=drawings[i];
+      const y1=priceToY(d.p1,H,s);
+      if(d.type==='hline'){ if(Math.abs(my-y1)<9) return d; }
+      else if(d.type==='note'){ const x1=toX(d.t1,d.b1); if(Math.hypot(mx-x1,my-y1)<16||(mx>=x1&&mx<=x1+100&&my>=y1-16&&my<=y1+6)) return d; }
+      else if(d.type==='trend'||d.type==='ray'){
+        const x1=toX(d.t1,d.b1), x2=toX(d.t2??d.t1,d.b2??d.b1), y2=priceToY(d.p2??d.p1,H,s);
+        if(distSeg(mx,my,x1,y1,x2,y2)<10) return d;
+      } else if(d.type==='rect'||d.type==='measure'){
+        const x1=toX(d.t1,d.b1), x2=toX(d.t2??d.t1,d.b2??d.b1), y2=priceToY(d.p2??d.p1,H,s);
+        if(mx>=Math.min(x1,x2)-6&&mx<=Math.max(x1,x2)+6&&my>=Math.min(y1,y2)-6&&my<=Math.max(y1,y2)+6) return d;
+      }
+    }
+    return null;
+  },[drawings,getDisplayCandles,timeframe,barToX,priceToY]);
+
   const onMouseDown=useCallback((e:React.MouseEvent)=>{
     const cv=cvRef.current; if(!cv) return;
     const rect=cv.getBoundingClientRect();
@@ -1991,27 +2062,33 @@ const ChartCanvas: FC<ChartProps> = ({
       };
       return;
     }
+    if(e.button===2||drawTool==='erase'){
+      const hit=findDrawingAt(x,y);
+      if(hit) onDeleteDrawing(hit.id);
+      return;
+    }
     if(drawTool!=='pan'){
       const s=stateRef.current;
       const dc=getDisplayCandles();
-      const barIdx=Math.max(0,Math.min(dc.length-1,Math.round(s.offset+x/s.barWidth-.5)));
-      const t1=dc[barIdx]?.t??Math.floor(Date.now()/1000);
+      const b1=s.offset+x/s.barWidth-0.5;
+      const clamped=Math.max(0,Math.min(dc.length-1,Math.round(b1)));
+      const t1=dc[clamped]?.t??Math.floor(Date.now()/1000);
       const p1=parseFloat(priceAtY(y,cv.clientHeight-32,s));
       if(drawTool==='hline'){
-        onAddDrawing({id:Date.now()+Math.random().toString(16).slice(2,6),type:'hline',t1,p1,color:drawColor,dashed:drawDashed});
+        onAddDrawing({id:Date.now()+Math.random().toString(16).slice(2,6),type:'hline',t1,b1,p1,color:drawColor,dashed:drawDashed});
       } else if(drawTool==='note'){
         const txt=prompt('Enter chart note (e.g. Liquidity Sweep, OB):');
         if(txt&&txt.trim()){
-          onAddDrawing({id:Date.now()+Math.random().toString(16).slice(2,6),type:'note',t1,p1,color:drawColor,text:txt.trim()});
+          onAddDrawing({id:Date.now()+Math.random().toString(16).slice(2,6),type:'note',t1,b1,p1,color:drawColor,text:txt.trim()});
         }
       } else {
-        draftRef.current={id:Date.now()+Math.random().toString(16).slice(2,6),type:drawTool,t1,p1,t2:t1,p2:p1,color:drawColor,dashed:drawDashed};
+        draftRef.current={id:Date.now()+Math.random().toString(16).slice(2,6),type:drawTool,t1,b1,p1,t2:t1,b2:b1,p2:p1,color:drawColor,dashed:drawDashed};
         scheduleDraw();
       }
       return;
     }
     dragRef.current=null;
-  },[drawTool,drawColor,drawDashed,getDisplayCandles,onAddDrawing,scheduleDraw]);
+  },[drawTool,drawColor,drawDashed,getDisplayCandles,onAddDrawing,onDeleteDrawing,findDrawingAt,scheduleDraw]);
 
   const onMouseMove=useCallback((e:React.MouseEvent)=>{
     const cv=cvRef.current; if(!cv) return;
@@ -2021,8 +2098,10 @@ const ChartCanvas: FC<ChartProps> = ({
     const dc=getDisplayCandles();
 
     if(draftRef.current){
-      const barIdx=Math.max(0,Math.min(dc.length-1,Math.round(s.offset+x/s.barWidth-.5)));
-      draftRef.current.t2=dc[barIdx]?.t??draftRef.current.t1;
+      const b2=s.offset+x/s.barWidth-0.5;
+      const clamped=Math.max(0,Math.min(dc.length-1,Math.round(b2)));
+      draftRef.current.b2=b2;
+      draftRef.current.t2=dc[clamped]?.t??draftRef.current.t1;
       draftRef.current.p2=parseFloat(priceAtY(y,cv.clientHeight-32,s));
       scheduleDraw();
       return;
@@ -2102,6 +2181,7 @@ const ChartCanvas: FC<ChartProps> = ({
         onClick={onCanvasClick}
         onMouseLeave={onMouseLeave}
         onDoubleClick={onDblClick}
+        onContextMenu={e=>e.preventDefault()}
         style={{touchAction:'none'}}
       />
       {/* Toolbar */}
@@ -2690,10 +2770,11 @@ const Terminal: FC=()=>{
   const [replayPlaying,setReplayPlaying]=useState(false);
   const [replaySpeed,setReplaySpeed]=useState(650);
 
-  // Drawing / Market Marking state
+  // Drawing / Market Marking state (locked by default)
   const [drawTool,setDrawTool]=useState<DrawTool>('pan');
   const [drawColor,setDrawColor]=useState('#F59E0B');
   const [drawDashed,setDrawDashed]=useState(false);
+  const [drawLocked,setDrawLocked]=useState(true);
   const [drawings,setDrawings]=useState<ChartDrawing[]>([]);
 
   // $100 Paper Trading Account state
@@ -2727,6 +2808,11 @@ const Terminal: FC=()=>{
 
   const onAddDrawing=useCallback((d:ChartDrawing)=>{
     saveDrawings([...drawings,d]);
+    if(drawLocked) setDrawTool('pan');
+  },[drawings,saveDrawings,drawLocked]);
+
+  const onDeleteDrawing=useCallback((id:string)=>{
+    saveDrawings(drawings.filter(d=>d.id!==id));
   },[drawings,saveDrawings]);
 
   const [hoveredCandle,setHoveredCandle]=useState<Candle|null>(null);
@@ -2790,7 +2876,7 @@ const Terminal: FC=()=>{
         if(exitPx!==null){
           const pnl=(pos.side==='BUY'?(exitPx-pos.entry):(pos.entry-exitPx))*pos.units;
           balance=Math.max(0,balance+pnl);
-          newHist.push({id:pos.id,side:pos.side,entry:pos.entry,exit:exitPx,units:pos.units,margin:pos.margin,pnl,reason,openTime:pos.openTime,closeTime:bar.t,balanceAfter:balance,mode:pos.mode});
+          newHist.push({id:pos.id,side:pos.side,entry:pos.entry,exit:exitPx,sl:pos.sl,tp:pos.tp,units:pos.units,margin:pos.margin,pnl,reason,openTime:pos.openTime,closeTime:bar.t,balanceAfter:balance,mode:pos.mode});
         } else {
           remaining.push(pos);
         }
@@ -2853,7 +2939,7 @@ const Terminal: FC=()=>{
         ...prev,
         balance,
         positions:prev.positions.filter(p=>p.id!==id),
-        history:[{id:pos.id,side:pos.side,entry:pos.entry,exit:px,units:pos.units,margin:pos.margin,pnl,reason:'Manual',openTime:pos.openTime,closeTime:t,balanceAfter:balance,mode:pos.mode},...prev.history].slice(0,200)
+        history:[{id:pos.id,side:pos.side,entry:pos.entry,exit:px,sl:pos.sl,tp:pos.tp,units:pos.units,margin:pos.margin,pnl,reason:'Manual',openTime:pos.openTime,closeTime:t,balanceAfter:balance,mode:pos.mode},...prev.history].slice(0,200)
       };
     });
   },[activeCandles]);
@@ -3120,9 +3206,9 @@ const Terminal: FC=()=>{
       {/* ── Drawing / Market Marking Toolbar ── */}
       <div className="shrink-0 flex items-center gap-1.5 px-4 py-1 bg-black/50 border-b border-slate-800/80 text-[11px] font-mono z-20 flex-wrap">
         <span className="text-slate-500 mr-1">MARK:</span>
-        {([['pan','✋ Pan'],['trend','╱ Trend'],['hline','― H-Line'],['rect','▭ Rect'],['ray','↗ Ray'],['measure','📏 Measure'],['note','T Note']] as [DrawTool,string][]).map(([id,lbl])=>(
+        {([['pan','✋ Pan'],['trend','╱ Trend'],['hline','― H-Line'],['rect','▭ Rect'],['ray','↗ Ray'],['measure','📏 Measure'],['note','T Note'],['erase','✕ Delete']] as [DrawTool,string][]).map(([id,lbl])=>(
           <button key={id} onClick={()=>setDrawTool(id)}
-            className={`px-2 py-0.5 rounded border transition-all ${drawTool===id?'bg-amber-500/20 border-amber-400 text-amber-300':'bg-slate-900/70 border-slate-800 text-slate-400 hover:text-white'}`}>
+            className={`px-2 py-0.5 rounded border transition-all ${drawTool===id?(id==='erase'?'bg-rose-500/20 border-rose-400 text-rose-300':'bg-amber-500/20 border-amber-400 text-amber-300'):'bg-slate-900/70 border-slate-800 text-slate-400 hover:text-white'}`}>
             {lbl}
           </button>
         ))}
@@ -3133,6 +3219,10 @@ const Terminal: FC=()=>{
             style={{background:col}} title={col}/>
         ))}
         <span className="text-slate-700 mx-1">|</span>
+        <button onClick={()=>setDrawLocked(l=>!l)} title="Lock markings after drawing (right-click any marking to delete)"
+          className={`px-2 py-0.5 rounded border ${drawLocked?'border-emerald-500/60 bg-emerald-950/30 text-emerald-300':'border-slate-800 text-slate-400'}`}>
+          {drawLocked?'🔒 Locked':'🔓 Unlocked'}
+        </button>
         <button onClick={()=>setDrawDashed(d=>!d)} className={`px-2 py-0.5 rounded border ${drawDashed?'border-cyan-400 text-cyan-300':'border-slate-800 text-slate-400'}`}>
           {drawDashed?'┄ Dashed':'― Solid'}
         </button>
@@ -3197,8 +3287,11 @@ const Terminal: FC=()=>{
               drawTool={drawTool}
               drawColor={drawColor}
               drawDashed={drawDashed}
+              drawLocked={drawLocked}
               onAddDrawing={onAddDrawing}
+              onDeleteDrawing={onDeleteDrawing}
               positions={acct.positions}
+              closedTrades={acct.history}
               onHover={(c,x,y)=>{ setHoveredCandle(c); void x; void y; }}
               onZoneClick={(z,x,y)=>setInspector({zone:z,x,y})}
             />
