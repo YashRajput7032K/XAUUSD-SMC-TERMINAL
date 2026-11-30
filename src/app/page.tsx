@@ -1457,6 +1457,7 @@ const ChartCanvas: FC<ChartProps> = ({
   const candlesRef=useRef<Candle[]>([]);
   const [showZoomPill,setShowZoomPill]=useState(false);
   const [ctxMenu,setCtxMenu]=useState<{drawing:ChartDrawing;x:number;y:number}|null>(null);
+  const [noteInput,setNoteInput]=useState<{x:number;y:number;t1:number;b1:number;p1:number;val:string}|null>(null);
 
   candlesRef.current=candles;
 
@@ -1889,36 +1890,6 @@ const ChartCanvas: FC<ChartProps> = ({
     }
     ctx.restore();
 
-    // ── Crosshair & HUD ──
-    if(hoverRef.current&&hoverRef.current.barIdx>=0&&hoverRef.current.barIdx<dc.length){
-      const {barIdx,x,y}=hoverRef.current;
-      ctx.save();
-      ctx.strokeStyle=CHART_COLS.crosshair; ctx.lineWidth=.75; ctx.setLineDash([4,3]);
-      ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,H-TIME_AXIS_H); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(W-PRICE_AXIS_W,y); ctx.stroke();
-      ctx.restore();
-      // Time badge with exact date & seconds precision
-      const c=dc[barIdx];
-      const d=new Date(c.t*1000);
-      const dateStr=d.toLocaleDateString('en-US',{year:'numeric',month:'short',day:'2-digit'});
-      const timeStr=d.toLocaleTimeString('en-US',{hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false});
-      const fullTimeBadge=`${dateStr} ${timeStr}`;
-      ctx.font='bold 10px monospace';
-      const tw=ctx.measureText(fullTimeBadge).width;
-      const bx=Math.min(W-PRICE_AXIS_W-tw-16, Math.max(0, x-tw/2-6));
-      ctx.fillStyle='#0f172a'; ctx.fillRect(bx,H-TIME_AXIS_H+1,tw+14,TIME_AXIS_H-2);
-      ctx.strokeStyle='#38BDF8'; ctx.lineWidth=1; ctx.strokeRect(bx,H-TIME_AXIS_H+1,tw+14,TIME_AXIS_H-2);
-      ctx.font='bold 10px monospace'; ctx.fillStyle='#38BDF8';
-      ctx.fillText(fullTimeBadge,bx+7,H-TIME_AXIS_H+TIME_AXIS_H/2+4);
-      // Price badge
-      const priceStr=priceAtY(y,H,s);
-      const pw=ctx.measureText(priceStr).width;
-      ctx.fillStyle='#1E2942'; ctx.fillRect(W-PRICE_AXIS_W,y-9,PRICE_AXIS_W,18);
-      ctx.font='bold 10px monospace'; ctx.fillStyle='#38BDF8';
-      ctx.fillText(priceStr,W-PRICE_AXIS_W+6,y+4);
-      void pw;
-    }
-
     // ── Price axis ──
     ctx.fillStyle='#060812'; ctx.fillRect(W-PRICE_AXIS_W,0,PRICE_AXIS_W,H);
     ctx.strokeStyle='#1E2942'; ctx.lineWidth=1;
@@ -1974,13 +1945,57 @@ const ChartCanvas: FC<ChartProps> = ({
       }
     }
 
+    // ── Crosshair, Exact Price Level & Time HUD (drawn on top of axes!) ──
+    if(hoverRef.current&&hoverRef.current.x>=0&&hoverRef.current.x<W-PRICE_AXIS_W&&hoverRef.current.y>=0&&hoverRef.current.y<H-TIME_AXIS_H){
+      const {barIdx,x,y}=hoverRef.current;
+      ctx.save();
+      ctx.strokeStyle=CHART_COLS.crosshair; ctx.lineWidth=.85; ctx.setLineDash([4,3]);
+      ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,H-TIME_AXIS_H); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(W-PRICE_AXIS_W,y); ctx.stroke();
+      ctx.restore();
+
+      const priceStr=priceAtY(y,H-TIME_AXIS_H,s);
+      // Right axis price badge
+      ctx.fillStyle='#0284c7'; ctx.fillRect(W-PRICE_AXIS_W,y-9,PRICE_AXIS_W,18);
+      ctx.font='bold 10px monospace'; ctx.fillStyle='#ffffff';
+      ctx.fillText(priceStr,W-PRICE_AXIS_W+6,y+4);
+
+      // Floating price pill right next to cursor
+      const pPill=`$${priceStr}`;
+      ctx.font='bold 10px monospace';
+      const ppw=ctx.measureText(pPill).width+10;
+      const px=x+14+ppw>W-PRICE_AXIS_W?x-ppw-10:x+14;
+      const py=Math.max(18,y-10);
+      ctx.fillStyle='rgba(6,8,18,0.92)'; ctx.fillRect(px,py-11,ppw,16);
+      ctx.strokeStyle='#38BDF8'; ctx.lineWidth=1; ctx.strokeRect(px,py-11,ppw,16);
+      ctx.fillStyle='#38BDF8'; ctx.fillText(pPill,px+5,py);
+
+      // Time badge
+      const c=barIdx>=0&&barIdx<dc.length?dc[barIdx]:null;
+      const ts=c?c.t:(dc.length?dc[dc.length-1].t+(barIdx-(dc.length-1))*SEC:0);
+      if(ts){
+        const d=new Date(ts*1000);
+        const dateStr=d.toLocaleDateString('en-US',{year:'numeric',month:'short',day:'2-digit'});
+        const timeStr=d.toLocaleTimeString('en-US',{hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false});
+        const fullTimeBadge=`${dateStr} ${timeStr}`;
+        ctx.font='bold 10px monospace';
+        const tw=ctx.measureText(fullTimeBadge).width;
+        const bx=Math.min(W-PRICE_AXIS_W-tw-16, Math.max(0, x-tw/2-6));
+        ctx.fillStyle='#0f172a'; ctx.fillRect(bx,H-TIME_AXIS_H+1,tw+14,TIME_AXIS_H-2);
+        ctx.strokeStyle='#38BDF8'; ctx.lineWidth=1; ctx.strokeRect(bx,H-TIME_AXIS_H+1,tw+14,TIME_AXIS_H-2);
+        ctx.fillStyle='#38BDF8';
+        ctx.fillText(fullTimeBadge,bx+7,H-TIME_AXIS_H+TIME_AXIS_H/2+4);
+      }
+    }
+
     rafRef.current=0;
   },[getDisplayCandles,timeframe,zones,activeIds,futureNodes,showFuture,barToX,priceToY,drawings,positions,closedTrades]);
 
-  function priceAtY(py:number,h:number,s:ChartState):string{
-    const pad=0.08*(h-32);
-    const range=s.priceMax-s.priceMin;
-    const p=s.priceMax-(py-pad)/((h-32-pad*2)/range);
+  function priceAtY(py:number,chartH:number,s:ChartState):string{
+    const pad=0.08*chartH;
+    const range=(s.priceMax-s.priceMin)*s.priceRange;
+    const mid=(s.priceMax+s.priceMin)/2;
+    const p=mid+range/2-((py-pad)/(chartH-pad*2))*range;
     return p.toFixed(2);
   }
 
@@ -2089,10 +2104,7 @@ const ChartCanvas: FC<ChartProps> = ({
       if(drawTool==='hline'){
         onAddDrawing({id:Date.now()+Math.random().toString(16).slice(2,6),type:'hline',t1,b1,p1,color:drawColor,dashed:drawDashed});
       } else if(drawTool==='note'){
-        const txt=prompt('Enter chart note (e.g. Liquidity Sweep, OB):');
-        if(txt&&txt.trim()){
-          onAddDrawing({id:Date.now()+Math.random().toString(16).slice(2,6),type:'note',t1,b1,p1,color:drawColor,text:txt.trim()});
-        }
+        setNoteInput({x,y,t1,b1,p1,val:''});
       } else {
         draftRef.current={id:Date.now()+Math.random().toString(16).slice(2,6),type:drawTool,t1,b1,p1,t2:t1,b2:b1,p2:p1,color:drawColor,dashed:drawDashed};
         scheduleDraw();
@@ -2119,11 +2131,11 @@ const ChartCanvas: FC<ChartProps> = ({
       return;
     }
 
-    // Hover telemetry & crosshair updates as cursor moves, without shifting/panning the chart
+    // Smooth hover telemetry & crosshair updates across full chart including ahead zone
     const barIdx=Math.round(s.offset+x/s.barWidth-.5);
-    if(barIdx>=0&&barIdx<dc.length){
+    if(x>=0&&x<cv.clientWidth-72&&y>=0&&y<cv.clientHeight-32){
       hoverRef.current={barIdx,x,y};
-      onHover(dc[barIdx],x,y);
+      onHover(barIdx>=0&&barIdx<dc.length?dc[barIdx]:null,x,y);
     } else {
       hoverRef.current=null; onHover(null,x,y);
     }
@@ -2202,6 +2214,36 @@ const ChartCanvas: FC<ChartProps> = ({
         }}
         style={{touchAction:'none'}}
       />
+      {noteInput&&(
+        <div
+          className="absolute z-[9600] glass-dark border border-amber-400 rounded-lg p-1.5 shadow-2xl flex items-center gap-1"
+          style={{left:Math.min((cvRef.current?.clientWidth||500)-230,noteInput.x),top:Math.max(8,noteInput.y-16),cursor:'text'}}
+          onMouseDown={e=>e.stopPropagation()}
+        >
+          <input
+            autoFocus
+            type="text"
+            placeholder="Type note & press Enter…"
+            value={noteInput.val}
+            onChange={e=>setNoteInput({...noteInput,val:e.target.value})}
+            onKeyDown={e=>{
+              if(e.key==='Enter'&&noteInput.val.trim()){
+                onAddDrawing({id:Date.now()+Math.random().toString(16).slice(2,6),type:'note',t1:noteInput.t1,b1:noteInput.b1,p1:noteInput.p1,color:drawColor,text:noteInput.val.trim()});
+                setNoteInput(null);
+              } else if(e.key==='Escape'){
+                setNoteInput(null);
+              }
+            }}
+            className="bg-slate-900 border border-slate-700 rounded px-2 py-0.5 text-xs font-mono text-white outline-none w-44"
+          />
+          <button onClick={()=>{
+            if(noteInput.val.trim()){
+              onAddDrawing({id:Date.now()+Math.random().toString(16).slice(2,6),type:'note',t1:noteInput.t1,b1:noteInput.b1,p1:noteInput.p1,color:drawColor,text:noteInput.val.trim()});
+            }
+            setNoteInput(null);
+          }} className="px-2 py-0.5 rounded bg-amber-500 text-black text-[10px] font-mono font-bold">OK</button>
+        </div>
+      )}
       {ctxMenu&&(
         <div
           className="fixed z-[9500] w-48 glass-dark border border-slate-700 rounded-lg p-1.5 shadow-2xl text-[11px] font-mono"
@@ -2849,6 +2891,12 @@ const Terminal: FC=()=>{
   });
 
   useEffect(()=>{
+    const onKey=(e:KeyboardEvent)=>{ if(e.key==='Escape') setDrawTool('pan'); };
+    window.addEventListener('keydown',onKey);
+    return ()=>window.removeEventListener('keydown',onKey);
+  },[]);
+
+  useEffect(()=>{
     if(typeof window!=='undefined') localStorage.setItem('aurumCosmicAcctV1',JSON.stringify(acct));
   },[acct]);
 
@@ -3271,7 +3319,10 @@ const Terminal: FC=()=>{
       <div className="shrink-0 flex items-center gap-1.5 px-4 py-1 bg-black/50 border-b border-slate-800/80 text-[11px] font-mono z-20 flex-wrap">
         <span className="text-slate-500 mr-1">MARK:</span>
         {([['pan','✋ Pan'],['trend','╱ Trend'],['hline','― H-Line'],['rect','▭ Rect'],['ray','↗ Ray'],['measure','📏 Measure'],['note','T Note'],['erase','✕ Delete']] as [DrawTool,string][]).map(([id,lbl])=>(
-          <button key={id} onClick={()=>setDrawTool(id)}
+          <button key={id}
+            onClick={()=>setDrawTool(cur=>cur===id&&id!=='pan'?'pan':id)}
+            onDoubleClick={()=>setDrawTool('pan')}
+            title={id==='pan'?'Original cursor (Esc)':'Click to toggle, double-click to return to original cursor'}
             className={`px-2 py-0.5 rounded border transition-all ${drawTool===id?(id==='erase'?'bg-rose-500/20 border-rose-400 text-rose-300':'bg-amber-500/20 border-amber-400 text-amber-300'):'bg-slate-900/70 border-slate-800 text-slate-400 hover:text-white'}`}>
             {lbl}
           </button>
