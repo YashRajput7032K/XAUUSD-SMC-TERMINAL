@@ -1436,6 +1436,7 @@ interface ChartProps {
   drawDashed: boolean;
   drawLocked: boolean;
   onAddDrawing: (d: ChartDrawing) => void;
+  onUpdateDrawing: (d: ChartDrawing) => void;
   onDeleteDrawing: (id: string) => void;
   positions: PaperPosition[];
   closedTrades: ClosedTrade[];
@@ -1445,7 +1446,7 @@ interface ChartProps {
 
 const ChartCanvas: FC<ChartProps> = ({
   candles,chartType,zones,activeIds,futureNodes,showFuture,
-  timeframe,sensitivity,drawings,drawTool,drawColor,drawDashed,drawLocked,onAddDrawing,onDeleteDrawing,positions,closedTrades,onHover,onZoneClick,
+  timeframe,sensitivity,drawings,drawTool,drawColor,drawDashed,drawLocked,onAddDrawing,onUpdateDrawing,onDeleteDrawing,positions,closedTrades,onHover,onZoneClick,
 })=>{
   const cvRef=useRef<HTMLCanvasElement>(null);
   const rafRef=useRef<number>(0);
@@ -1455,6 +1456,7 @@ const ChartCanvas: FC<ChartProps> = ({
   const hoverRef=useRef<{barIdx:number;x:number;y:number}|null>(null);
   const candlesRef=useRef<Candle[]>([]);
   const [showZoomPill,setShowZoomPill]=useState(false);
+  const [ctxMenu,setCtxMenu]=useState<{drawing:ChartDrawing;x:number;y:number}|null>(null);
 
   candlesRef.current=candles;
 
@@ -1973,7 +1975,7 @@ const ChartCanvas: FC<ChartProps> = ({
     }
 
     rafRef.current=0;
-  },[getDisplayCandles,timeframe,zones,activeIds,futureNodes,showFuture,barToX,priceToY]);
+  },[getDisplayCandles,timeframe,zones,activeIds,futureNodes,showFuture,barToX,priceToY,drawings,positions,closedTrades]);
 
   function priceAtY(py:number,h:number,s:ChartState):string{
     const pad=0.08*(h-32);
@@ -1988,7 +1990,7 @@ const ChartCanvas: FC<ChartProps> = ({
 
   // Initial fit when candles arrive
   useEffect(()=>{ autoFit(); scheduleDraw(); },[candles,autoFit,scheduleDraw]);
-  useEffect(()=>{ scheduleDraw(); },[zones,activeIds,futureNodes,showFuture,chartType,scheduleDraw]);
+  useEffect(()=>{ scheduleDraw(); },[zones,activeIds,futureNodes,showFuture,chartType,drawings,positions,closedTrades,scheduleDraw]);
 
   // ── Interaction ──
   const onWheel=useCallback((e:React.WheelEvent)=>{
@@ -2065,7 +2067,14 @@ const ChartCanvas: FC<ChartProps> = ({
       };
       return;
     }
-    if(e.button===2||drawTool==='erase'){
+    if(e.button===2){
+      const hit=findDrawingAt(x,y);
+      if(hit) setCtxMenu({drawing:hit,x:e.clientX,y:e.clientY});
+      else setCtxMenu(null);
+      return;
+    }
+    setCtxMenu(null);
+    if(drawTool==='erase'){
       const hit=findDrawingAt(x,y);
       if(hit) onDeleteDrawing(hit.id);
       return;
@@ -2184,9 +2193,56 @@ const ChartCanvas: FC<ChartProps> = ({
         onClick={onCanvasClick}
         onMouseLeave={onMouseLeave}
         onDoubleClick={onDblClick}
-        onContextMenu={e=>e.preventDefault()}
+        onContextMenu={e=>{
+          e.preventDefault();
+          const cv=cvRef.current; if(!cv) return;
+          const r=cv.getBoundingClientRect();
+          const hit=findDrawingAt(e.clientX-r.left,e.clientY-r.top);
+          if(hit) setCtxMenu({drawing:hit,x:e.clientX,y:e.clientY});
+        }}
         style={{touchAction:'none'}}
       />
+      {ctxMenu&&(
+        <div
+          className="fixed z-[9500] w-48 glass-dark border border-slate-700 rounded-lg p-1.5 shadow-2xl text-[11px] font-mono"
+          style={{left:Math.min(window.innerWidth-200,ctxMenu.x),top:Math.min(window.innerHeight-180,ctxMenu.y),cursor:'default'}}
+          onMouseDown={e=>e.stopPropagation()}
+        >
+          <div className="px-2 py-1 text-[10px] text-slate-400 border-b border-slate-800 mb-1 truncate">
+            {ctxMenu.drawing.type==='note'?`Note: "${ctxMenu.drawing.text}"`:`${ctxMenu.drawing.type.toUpperCase()} @ $${ctxMenu.drawing.p1.toFixed(2)}`}
+          </div>
+          {ctxMenu.drawing.type==='note'&&(
+            <button onClick={()=>{
+              const t=prompt('Edit note text:',ctxMenu.drawing.text||'');
+              if(t&&t.trim()) onUpdateDrawing({...ctxMenu.drawing,text:t.trim()});
+              setCtxMenu(null);
+            }} className="w-full text-left px-2 py-1 rounded hover:bg-slate-800 text-slate-200">✎ Edit Text</button>
+          )}
+          {ctxMenu.drawing.type==='hline'&&(
+            <button onClick={()=>{
+              const p=prompt('Edit price:',ctxMenu.drawing.p1.toFixed(2));
+              if(p&&!isNaN(parseFloat(p))) onUpdateDrawing({...ctxMenu.drawing,p1:parseFloat(p)});
+              setCtxMenu(null);
+            }} className="w-full text-left px-2 py-1 rounded hover:bg-slate-800 text-slate-200">✎ Edit Price</button>
+          )}
+          <button onClick={()=>{
+            onUpdateDrawing({...ctxMenu.drawing,dashed:!ctxMenu.drawing.dashed});
+            setCtxMenu(null);
+          }} className="w-full text-left px-2 py-1 rounded hover:bg-slate-800 text-slate-200">
+            {ctxMenu.drawing.dashed?'― Make Solid':'┄ Make Dashed'}
+          </button>
+          <div className="flex items-center gap-1 px-2 py-1.5">
+            {['#F59E0B','#10B981','#F43F5E','#38BDF8','#A855F7','#E2E8F0'].map(c=>(
+              <button key={c} onClick={()=>{onUpdateDrawing({...ctxMenu.drawing,color:c});setCtxMenu(null);}}
+                className="w-3.5 h-3.5 rounded border border-slate-600 hover:scale-125 transition-transform" style={{background:c}}/>
+            ))}
+          </div>
+          <button onClick={()=>{onDeleteDrawing(ctxMenu.drawing.id);setCtxMenu(null);}}
+            className="w-full text-left px-2 py-1 rounded hover:bg-rose-900/60 text-rose-400 font-bold border-t border-slate-800 mt-0.5 pt-1.5">
+            🗑 Delete Marking
+          </button>
+        </div>
+      )}
       {/* Toolbar */}
       <div className="absolute top-2 right-20 flex gap-1 z-10">
         <button onClick={autoFit} title="Snap to latest live price"
@@ -2815,6 +2871,10 @@ const Terminal: FC=()=>{
     if(drawLocked) setDrawTool('pan');
   },[drawings,saveDrawings,drawLocked]);
 
+  const onUpdateDrawing=useCallback((upd:ChartDrawing)=>{
+    saveDrawings(drawings.map(d=>d.id===upd.id?upd:d));
+  },[drawings,saveDrawings]);
+
   const onDeleteDrawing=useCallback((id:string)=>{
     saveDrawings(drawings.filter(d=>d.id!==id));
   },[drawings,saveDrawings]);
@@ -3323,6 +3383,7 @@ const Terminal: FC=()=>{
               drawDashed={drawDashed}
               drawLocked={drawLocked}
               onAddDrawing={onAddDrawing}
+              onUpdateDrawing={onUpdateDrawing}
               onDeleteDrawing={onDeleteDrawing}
               positions={acct.positions}
               closedTrades={acct.history}
